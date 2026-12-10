@@ -19,6 +19,21 @@ Per managed service (SCALER_SERVICES, default scope front-end per Decision 1):
 Writes are deterministic per decision so a replay reproduces rows byte-for-byte
 (PS-2/PS-4); cross-run de-duplication needs the store-side unique key already
 requested by predict (Contract-A change, recorded not implemented here).
+
+M3.4 — Lease Persistence Integration:
+The controller supports optional Kubernetes Lease-backed cooldown persistence.
+When ``use_lease`` is True, cooldown state is read from/written to Lease objects
+in the cluster. Fail-closed semantics: a lease READ FAILURE (API error, auth,
+timeout, or MALFORMED persisted state) blocks ``--apply``; only a confirmed
+absence (404) is treated as "no cooldown".
+
+The Lease records the action lifecycle, so a crash is visible to the next
+process: ``pending_action`` is written BEFORE the scale and cleared to
+``completed_action`` AFTER it. A lease that still says ``pending_action``
+(or ``needs_recovery``) blocks the next apply until an operator reconciles.
+The write is resource-version guarded, so two controllers cannot silently
+overwrite each other's state.
+
 Run scalable rows are **instrument-quality mechanics** until D3-000.7 freezes
 the ⚙️ capacity anchor: without one the controller refuses scored mode and
 writes nothing.
@@ -26,6 +41,8 @@ writes nothing.
 from __future__ import annotations
 
 import logging
+import os
+import socket
 import time
 from dataclasses import dataclass, field
 from typing import Callable
@@ -39,6 +56,7 @@ from ..forecasting.pipeline import service_series
 from . import config
 from .cooldown import CooldownState, clamp_bounds, gate_scale, resolve_direction
 from .k8s import ScaleAPIError, ScaleClient
+from .lease import LeaseState
 from .policy import ScaleDecision, desired_replicas
 
 logger = logging.getLogger("aiops.scaler")
@@ -49,7 +67,7 @@ KIND = "replicas_target"
 
 def _store_write(rows: list[dict]) -> int:
     store.normalize(rows)
-    return store.write(rows)
+    return store.write_idempotent(rows)
 
 
 @dataclass
@@ -82,7 +100,13 @@ class ScalerControllerError(Exception):
 
 
 class ScalerController:
-    """Wires forecast → policy → cooldown → (clamped) apply → inference rows."""
+    """Wires forecast → policy → cooldown → (clamped) apply → inference rows.
+
+    M3.4 Integration: Optional Lease-backed cooldown persistence.
+    When use_lease=True, reads initial state from Lease and persists updated
+    state. Fail-closed semantics: a read failure (or malformed state) blocks
+    apply; only a confirmed 404 absence starts from an empty cooldown state.
+    """
 
     def __init__(
         self,
@@ -93,6 +117,7 @@ class ScalerController:
         forecaster: SeasonalForecaster | None = None,
         sink: Callable[[list[dict]], int] | None = None,
         sleep: Callable[[float], None] | None = None,
+        use_lease: bool = False,
     ) -> None:
         self.client = client
         # A capacity anchor passed here is DEFAULTED from env; the selftest
@@ -109,16 +134,106 @@ class ScalerController:
         self.forecaster = forecaster or SeasonalForecaster()
         self.sink = sink or _store_write
         self.sleep = sleep or time.sleep
-        self._state: dict[str, CooldownState] = {
-            s: CooldownState() for s in self.services
-        }
+        self.use_lease = use_lease
+        # M3.4: identity of this controller, recorded in the Lease holder so
+        # two concurrent controllers can be told apart in the audit trail.
+        self._owner = f"{socket.gethostname()}:{os.getpid()}"
+
+        # M3.4: Initialize cooldown state, optionally from Lease store
+        # Track recovery state separately for startup checks
+        # Track read failures (should block apply) vs absence (allowed)
+        self._recovery_state: dict[str, bool] = {}  # service -> needs_recovery
+        self._lease_read_failed: dict[str, bool] = {}  # service -> read_failed
+        lease_state: CooldownState | None = None
+        if use_lease:
+            # Attempt to read from Lease store with explicit error tracking
+            try:
+                from .lease import get_lease_store
+                lease = get_lease_store()
+                # Initialize cooldown state from Lease for each service
+                lease_state = {}
+                for service in self.services:
+                    result = lease.read_state_safe(service)
+
+                    # Track read failures - these must block apply
+                    if result.read_failed:
+                        self._lease_read_failed[service] = True
+                        logger.error(
+                            "M3.4: Lease read FAILED for %s - blocking apply: %s",
+                            service, result.error
+                        )
+
+                    # Check for recovery state (action_status field)
+                    if result.lease_state is not None and result.lease_state.needs_recovery():
+                        self._recovery_state[service] = True
+                        logger.error(
+                            "M3.4 RECOVERY: %s has action_status=%s - "
+                            "stale cooldown state detected",
+                            service, result.lease_state.action_status
+                        )
+
+                    lease_state[service] = result.cooldown_state
+                    logger.debug(
+                        "loaded cooldown state from lease for %s: %s",
+                        service, lease_state[service]
+                    )
+            except Exception as e:
+                # Fail-closed: lease read failure means start fresh
+                # NOT interpreted as "no cooldown" - start with empty state
+                logger.warning(
+                    "lease read failed for cooldown state, using empty state: %s", e
+                )
+                # All services have read failures - must block
+                for service in self.services:
+                    self._lease_read_failed[service] = True
+                lease_state = None
+
+        # Initialize state: from Lease (if available) or empty CooldownState
+        if lease_state is not None:
+            self._state: dict[str, CooldownState] = lease_state
+        else:
+            self._state = {
+                s: CooldownState() for s in self.services
+            }
+
         if not self.services:
             raise ValueError("scaler needs at least one managed service")
+
+        # Lease store reference for persisting state after changes
+        self._lease_store = None
+        if use_lease:
+            try:
+                from .lease import get_lease_store
+                self._lease_store = get_lease_store()
+            except Exception:
+                self._lease_store = None  # Will not persist, but won't fail
 
     # ------------------------------------------------------------------
     def _forecast_rps(self, frame: pd.DataFrame, service: str) -> ForecastResult:
         series = service_series(frame, service, column="rps")
         return self.forecaster.forecast(series)
+
+    def _validate_frame_freshness(
+        self, frame: pd.DataFrame, execution_ts: float | None = None
+    ) -> "FrameFreshnessResult":
+        """Validate forecast freshness before use in production scaling decisions.
+
+        M3.3 — Forecast Freshness Enforcement:
+        Stale forecasts MUST NOT trigger scaling operations.
+        This method is called before forecast consumption to ensure validity.
+
+        Args:
+            frame: DataFrame with service and timestamp columns
+            execution_ts: Reference time in seconds (the "now" the data is
+                judged against). If None, the wall clock is used.
+        """
+        from ..forecasting.from_db import validate_frame_freshness as _validate_frame
+        # Convert seconds to nanoseconds for the validation function
+        if execution_ts is not None:
+            execution_ts_ns = float(execution_ts) * 1_000_000_000
+        else:
+            execution_ts_ns = None
+        return _validate_frame(frame, execution_ts=execution_ts_ns)
 
     def _apply(self, service: str, target: int, current: int) -> tuple[int, bool, int]:
         """Clamp→apply with retry/backoff; returns (applied_target, attempted, attempts)."""
@@ -144,17 +259,55 @@ class ScalerController:
         ) from err
 
     # ------------------------------------------------------------------
-    def run(self, frame: pd.DataFrame, now_ts: float | None = None) -> ScaleRun:
+    def run(
+        self,
+        frame: pd.DataFrame,
+        now_ts: float | None = None,
+        *,
+        apply: bool = False,
+    ) -> ScaleRun:
+        """Calculate targets; call the mutating client only when ``apply`` is true.
+
+        Unless ``use_lease`` is true, cooldown state belongs to this controller
+        instance and is not durable across CLI runs.
+
+        M3.3 — Forecast Freshness Enforcement:
+        Forecasts must be fresh before influencing any scaling decision.
+        """
         if frame is None or frame.empty:
             raise ValueError("scaler frame is empty")
-        ts = float(now_ts) if now_ts is not None else float(
-            frame["ts"].max()
-        )
+        # Row stamp / cooldown clock: deterministic per decision (PS-2/PS-4) so a
+        # replay of the same frame reproduces the same rows byte-for-byte.
+        ts = float(now_ts) if now_ts is not None else float(frame["ts"].max())
+        # M3.3 freshness clock: wall clock unless the caller injects one. It is
+        # NEVER derived from the frame -- a frame-relative clock makes stale
+        # data look fresh, which is exactly the bug M3.3 has to prevent.
+        freshness_ts = float(now_ts) if now_ts is not None else time.time()
+
         run = ScaleRun()
         targets: list[tuple[str, int, int]] = []
 
+        # ---- M3.3: Pre-validate frame freshness to check for missing services
+        frame_freshness = self._validate_frame_freshness(frame, execution_ts=freshness_ts)
+
         # ---- decisions (pure; nothing applied yet) -----------------------
         for service in sorted(self.services):
+            # ---- M3.3: Check freshness BEFORE forecast ---
+            # First, check if service has data in frame for freshness validation
+            if service not in frame_freshness.services:
+                # Service not in frame -> missing forecast
+                try:
+                    current = int(self.client.current_replicas(service))
+                except Exception as exc:
+                    current = -1
+                run.outcomes.append(ServiceOutcome(
+                    service, current, None, None,
+                    f"freshness_rejected:missing_forecast",
+                    False, error="forecast missing: service not in frame",
+                ))
+                continue
+
+            # Service is in frame - proceed with normal flow
             try:
                 current = int(self.client.current_replicas(service))
             except Exception as exc:
@@ -172,6 +325,16 @@ class ScalerController:
                 ))
                 continue
             forecast_rps = float(np.max(fc.values)) if fc.values.size else float("nan")
+
+            # ---- M3.3: Check freshness for this service ----
+            svc_freshness = frame_freshness.services.get(service)
+            if svc_freshness is not None and not svc_freshness.valid:
+                run.outcomes.append(ServiceOutcome(
+                    service, current, forecast_rps, None,
+                    f"freshness_rejected:{svc_freshness.reason or 'invalid'}",
+                    False, error=svc_freshness.reason or "invalid freshness",
+                ))
+                continue
 
             anchor = (
                 None if self.anchor is None else
@@ -206,23 +369,137 @@ class ScalerController:
             targets.append((service, bounded, current))
 
         # ---- apply batch (stop-and-log on first failure, PS-3/PS-4) -------
-        for i, (service, target, current) in enumerate(targets):
+        # M3.4: Check for unresolved recovery state BEFORE any scale operations
+        # An unresolved recovery state MUST block apply operations to prevent
+        # duplicate scaling after process restart or ambiguous action outcomes.
+        services_blocked_by_recovery: set[str] = set()
+        services_blocked_by_read_failure: set[str] = set()
+
+        if apply:
+            # Services with recovery state (pending_action or needs_recovery)
+            services_blocked_by_recovery = {
+                svc for svc, needs_rec in self._recovery_state.items()
+                if needs_rec
+            }
+            # Services where lease read failed (auth, timeout, network, etc.)
+            services_blocked_by_read_failure = {
+                svc for svc, read_failed in self._lease_read_failed.items()
+                if read_failed
+            }
+
+            # Log errors for all blocked services
+            for service in services_blocked_by_recovery:
+                run.errors.append(
+                    f"{service}: BLOCKED - unresolved action_status requires "
+                    "manual reconciliation before further scaling"
+                )
+            for service in services_blocked_by_read_failure:
+                run.errors.append(
+                    f"{service}: BLOCKED - lease read failure (API unavailable, "
+                    "auth error, or timeout) - must reconcile before scaling"
+                )
+
+        # Apply targets that are not blocked by recovery state or read failure
+        services_blocked = services_blocked_by_recovery | services_blocked_by_read_failure
+        apply_targets = [
+            (i, t) for i, t in enumerate(targets)
+            if apply and not (t[0] in services_blocked)
+        ]
+
+        for idx, (service, target, current) in apply_targets:
             try:
+                # M3.4: FAIL-CLOSED COORDINATION - lease state must be established BEFORE scale
+                # The cooldown gate uses lease state, so we must persist coordination state
+                # before the actual scale operation.
+                #
+                # The pre-apply write carries action_status=pending_action: if this
+                # process dies between here and the scale, a restarted controller
+                # reads that marker and refuses to scale again.
+                if self.use_lease and self._lease_store is not None:
+                    # Prepare the coordination state for THIS scale operation
+                    direction = resolve_direction(target, self._state[service])
+                    coordination_state = CooldownState(
+                        last_scale_ts=ts,
+                        last_replicas=target,
+                        last_direction=direction if direction != "none" else None,
+                    )
+                    # M3.4: set() reports failure by RETURN VALUE (False), not by
+                    # raising - an unchecked False here would scale without
+                    # coordination, which is exactly what must never happen.
+                    written = self._lease_store.set(
+                        service,
+                        coordination_state,
+                        action_status=LeaseState.ACTION_STATUS_PENDING,
+                        owner=self._owner,
+                    )
+                    if not written:
+                        logger.error(
+                            "FAIL-CLOSED: lease coordination write failed for %s, "
+                            "blocking scale", service,
+                        )
+                        run.errors.append(
+                            f"{service}: FAILED - cooldown coordination lost "
+                            f"(lease write of pending_action failed)"
+                        )
+                        run.outcomes.append(ServiceOutcome(
+                            service, current, None, target,
+                            "lease_coordination_failed", False,
+                            error="lease coordination write failed; scale blocked",
+                        ))
+                        continue  # Block this service's scale
+                    logger.debug("coordinated cooldown state for %s", service)
+                    self._state[service] = coordination_state
+                # M3.4: Lease coordination succeeded (or not needed) - proceed with apply
+
                 applied, attempted, _attempts = self._apply(service, target, current)
             except ScaleAPIError as exc:
-                remaining = [s for s, _t, _c in targets[i + 1:]]
+                remaining = [s for s, _t, _c in targets[idx + 1:]]
                 run.errors.append(
                     f"{service}: {exc} — batch aborted; services {remaining} "
                     "left untouched (recoverable on replay)"
                 )
+                # M3.4: the scale did NOT happen, so clear the in-flight marker
+                # (best effort). If this write fails, the pending_action marker
+                # stays and the next run blocks until an operator reconciles -
+                # the fail-safe direction.
+                self._clear_pending_marker(service, ts, current)
                 break
             if attempted:
                 direction = resolve_direction(applied, self._state[service])
-                self._state[service] = CooldownState(
+                new_state = CooldownState(
                     last_scale_ts=ts,
                     last_replicas=applied,
                     last_direction=direction if direction != "none" else None,
                 )
+                self._state[service] = new_state
+
+                # M3.4: Update lease with actual applied value (post-apply sync)
+                if self.use_lease and self._lease_store is not None:
+                    written = self._lease_store.set(
+                        service,
+                        new_state,
+                        action_status=LeaseState.ACTION_STATUS_COMPLETED,
+                        owner=self._owner,
+                    )
+                    if not written:
+                        # POST-APPLY SYNC FAILURE: the scale DID happen, so the
+                        # in-memory state is consistent but the Lease still says
+                        # pending_action. Record needs_recovery (best effort) and
+                        # surface the error: the next run must reconcile.
+                        logger.warning(
+                            "post-apply lease update failed for %s: state not "
+                            "persisted, recovery required", service,
+                        )
+                        run.errors.append(
+                            f"{service}: lease post-apply sync failed - applied "
+                            f"replicas={applied} are not persisted; the lease still "
+                            f"shows an in-flight action and will block further "
+                            f"scaling until reconciled"
+                        )
+                        self._mark_needs_recovery(service, new_state)
+                    else:
+                        logger.debug("updated cooldown state to lease for %s", service)
+
                 run.applied.append(service)
             run.outcomes = [
                 ServiceOutcome(
@@ -232,6 +509,25 @@ class ScalerController:
                 ) if o.service == service else o
                 for o in run.outcomes
             ]
+
+        # ---- M3.4: Mark services blocked by recovery state or read failure in outcomes ----
+        for service in services_blocked_by_recovery | services_blocked_by_read_failure:
+            for outcome in run.outcomes:
+                if outcome.service == service:
+                    if outcome.target is not None:
+                        if service in services_blocked_by_read_failure:
+                            outcome.reason = f"{outcome.reason}|api_blocked"
+                            outcome.error = (
+                                f"lease read failed for {service} - API unavailable, "
+                                "auth error, or timeout; must reconcile before scaling"
+                            )
+                        else:
+                            outcome.reason = f"{outcome.reason}|recovery_blocked"
+                            outcome.error = (
+                                f"service has action_status=pending/needs_recovery, "
+                                "must reconcile before further apply"
+                            )
+                    break
 
         # ---- Contract-A rows (deterministic per decision) -----------------
         for outcome in run.outcomes:
@@ -258,6 +554,53 @@ class ScalerController:
                 },
             })
         return run
+
+    # ------------------------------------------------------------------
+    def _clear_pending_marker(self, service: str, ts: float, current: int) -> None:
+        """Clear the in-flight marker after a scale that did NOT happen.
+
+        Best effort: if the write fails, the ``pending_action`` marker stays
+        and the next run blocks until an operator reconciles — the fail-safe
+        direction (never scale again on an unknown state).
+        """
+        if not (self.use_lease and self._lease_store is not None):
+            return
+        try:
+            cleared = CooldownState(
+                last_scale_ts=None,
+                last_replicas=current,
+                last_direction=None,
+            )
+            self._lease_store.set(
+                service,
+                cleared,
+                action_status=None,
+                owner=self._owner,
+            )
+        except Exception as exc:                    # pragma: no cover - defensive
+            logger.warning(
+                "could not clear pending marker for %s: %s", service, exc
+            )
+
+    def _mark_needs_recovery(self, service: str, state: CooldownState) -> None:
+        """Record ``needs_recovery`` after a scale whose result was not persisted.
+
+        Best effort: if this write fails, the ``pending_action`` marker is
+        still in place and still blocks the next apply.
+        """
+        if not (self.use_lease and self._lease_store is not None):
+            return
+        try:
+            self._lease_store.set(
+                service,
+                state,
+                action_status=LeaseState.ACTION_STATUS_NEEDS_RECOVERY,
+                owner=self._owner,
+            )
+        except Exception as exc:                    # pragma: no cover - defensive
+            logger.warning(
+                "could not mark needs_recovery for %s: %s", service, exc
+            )
 
     def write_rows(self, run: ScaleRun) -> int:
         """Write ``run.rows`` via the configured sink (mock in selftest)."""

@@ -11,7 +11,7 @@ the stack choices, and the positioning guardrails.
 ## Flows (parallel development)
 
 Work runs on four parallel lanes, one Git branch each. Every lane builds on the
-same frozen foundation (`aiops/common/*` + the Contracts) and integrates via PRs
+same frozen foundation (`aiops/core/*` + the Contracts) and integrates via PRs
 into `main`, gated by `make selftest` (QA-001). Pick your lane, check out its
 branch, and follow its onboarding doc — each lists only the docs that lane needs:
 
@@ -36,6 +36,13 @@ git checkout dev2-diagnosis        # your lane's branch, then open its flows/ do
 
 ## Quickstart
 
+Before first bootstrap, provision the ignored `deploy/timescaledb/local-secrets.env`
+file as described in [the deployment guide](docs/DEPLOYMENT.md). `make up` builds
+and Kind-loads the Python and dashboard images, bootstraps TimescaleDB schemas, and
+applies the platform manifests. Workflow CronJobs are suspended templates; create
+manual Jobs only when their upstream data is ready. This is the repository's
+deployment procedure, not a claim that a fresh cluster was validated here.
+
 ```bash
 make up        # create the kind cluster + install Sock Shop, Prometheus, Chaos Mesh, TimescaleDB
 make ps        # see what's running
@@ -56,7 +63,7 @@ Endpoints once `make up` finishes:
 
 See ARCHITECTURE.md → "Repo layout". In short: `cluster/` brings up the
 testbed, `deploy/` holds the manifests, `aiops/` holds our module code
-(`common/` is the shared Prometheus-read / TimescaleDB-write base), and
+(`core/` is the shared Prometheus-read / TimescaleDB-write base), and
 `experiment/` holds the load regimes, fault schedules, and analysis.
 
 ## Frontend development (dashboard)
@@ -74,7 +81,7 @@ npm test          # run Node.js test suite (28 tests)
 # React UI (Vite + Vitest)
 cd aiops/dashboard/ui
 npm ci            # install dependencies
-npm test          # run Vitest test suite (73 tests)
+npm test          # run Vitest test suite (74 tests)
 ```
 
 The UI runs in **mock mode** by default — no live backend required. Switch to
@@ -83,10 +90,13 @@ live mode by setting `VITE_LIVE=true` (needs a running dashboard API on
 
 ## Status
 
-Foundation in place: cluster bootstrap, TimescaleDB, monitoring wiring, and
-`aiops/common` (with offline self-checks). Modules are being built in the
-order listed in ARCHITECTURE.md → "Build order".
+All seven modules, the forecast-assisted scaler, the dashboard and the
+experiment harness are implemented. Validation in this repository is offline:
+`make selftest`, pytest, the dashboard API/UI suites, kustomize rendering and
+`cluster/preflight.sh`. A live end-to-end run needs an isolated, sufficiently
+sized Kind cluster; see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
-> This repo is authored without a live cluster in the assistant environment, so
-> every module carries an offline `--selftest`. Cluster wiring is verified by
-> running `make up` on your machine.
+> Every module carries an offline `--selftest`, and static checks verify the
+> manifests. The protected `kind-aiops` cluster is never a deployment target for
+> these checks; live cluster wiring is verified in an authorized disposable
+> environment.

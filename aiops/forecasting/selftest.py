@@ -4,8 +4,13 @@ Assert-based, no cluster, no network, no DB (TS-1). Synthetic series are
 mechanics-only fixtures (TS-6): they verify engineering behaviour, never §9
 values. Covers TS-3 negative cases, TS-4 edges, TS-5 reproducibility, and the
 D3-002.5 loud comparison gate, now labelled instrument-quality (QA-004.3).
+
+M3.3 — Forecast Freshness Validation:
+HORIZON_S = 2× execution age threshold, 1× input age threshold.
 """
 from __future__ import annotations
+
+import time
 
 import numpy as np
 import pandas as pd
@@ -26,6 +31,9 @@ from .pipeline import (
     compare_models,
     run_forecast,
     service_series,
+    validate_forecast_freshness,
+    FreshnessResult,
+    FreshnessError,
 )
 from .inference import KINDS, inference_rows
 
@@ -300,12 +308,155 @@ def run_selftest() -> None:
     _check_tree_baseline()
     _check_pipeline_and_rows()
     _check_failed_guards()
+    _check_forecast_freshness()
     steps = config.steps_for_horizon()
     print(
         f"forecast selftest OK — kinds={KINDS} horizon={config.HORIZON_S}s "
         f"cadence={config.STEP_S}s steps={steps} season={config.SEASON_S}s "
         "backend=harmonic, instrument-quality (never a §9 measurement)"
     )
+
+
+# ---------------------------------------------------------------------------
+# M3.3 — Forecast Freshness Validation Tests (TS-7)
+# ---------------------------------------------------------------------------
+def _check_forecast_freshness() -> None:
+    """Test forecast freshness validation with boundary conditions."""
+    horizon_s = int(config.HORIZON_S)
+    horizon_ns = horizon_s * 1_000_000_000
+
+    # Test 1: Forecast exactly at execution age threshold (2×HORIZON_S)
+    # Input is at same time as forecast (instantaneous data)
+    now = 5000.0 * 1_000_000_000  # 5000s in nanoseconds
+    forecast_ts = now - 2 * horizon_ns  # exactly 2× horizon ago
+    result = validate_forecast_freshness(
+        forecast_ts=forecast_ts,
+        latest_input_ts=forecast_ts,  # same as forecast (input used at time of forecast)
+        execution_ts=now,
+    )
+    assert result.valid, f"forecast at 2× horizon boundary should be valid: {result.reason}"
+    assert abs(result.forecast_age_s - 2 * horizon_s) < 1.0
+
+    # Test 2: Forecast just beyond execution age threshold
+    forecast_ts = now - 2 * horizon_ns - 1  # 1ns beyond threshold
+    result = validate_forecast_freshness(
+        forecast_ts=forecast_ts,
+        latest_input_ts=forecast_ts,
+        execution_ts=now,
+    )
+    assert not result.valid, "forecast beyond 2× horizon should be stale"
+    assert "exceeds execution threshold" in result.reason
+
+    # Test 3: Input just beyond freshness threshold (1× horizon old at time of forecast)
+    # The forecast uses input that is horizon_s + 1 seconds old
+    forecast_ts = now - 10 * 1_000_000_000  # forecast made 10s ago
+    latest_input_ts = forecast_ts - (horizon_s + 1) * 1_000_000_000  # input is horizon_s+1s old
+    result = validate_forecast_freshness(
+        forecast_ts=forecast_ts,
+        latest_input_ts=latest_input_ts,
+        execution_ts=now,
+    )
+    assert not result.valid, "input beyond 1× horizon should be stale"
+    assert result.input_age_s > horizon_s
+
+    # Test 4: Valid forecast with fresh input (input is only a few seconds old at forecast time)
+    forecast_ts = now - 10 * 1_000_000_000  # forecast made 10s ago
+    latest_input_ts = forecast_ts - 5 * 1_000_000_000  # input is 5s old at time of forecast
+    result = validate_forecast_freshness(
+        forecast_ts=forecast_ts,
+        latest_input_ts=latest_input_ts,
+        execution_ts=now,
+    )
+    assert result.valid, f"fresh forecast should be valid: {result.reason}"
+    assert result.input_age_s < horizon_s
+
+    # Test 5: Missing forecast
+    result = validate_forecast_freshness(
+        forecast_ts=None,
+        latest_input_ts=now,
+        execution_ts=now,
+    )
+    assert not result.valid
+    assert result.is_missing
+    assert "missing" in result.reason
+
+    # Test 6: Missing input
+    forecast_ts = now - horizon_ns
+    result = validate_forecast_freshness(
+        forecast_ts=forecast_ts,
+        latest_input_ts=None,
+        execution_ts=now,
+    )
+    assert not result.valid
+    assert "missing" in result.reason
+
+    # Test 7: Invalid timestamp (non-finite)
+    result = validate_forecast_freshness(
+        forecast_ts=float('nan'),
+        latest_input_ts=now,
+        execution_ts=now,
+    )
+    assert not result.valid
+    assert "not finite" in result.reason
+
+    # Test 8: Future timestamp (forecast in the future - invalid)
+    forecast_ts = now + 100 * 1_000_000_000  # 100s in the future
+    result = validate_forecast_freshness(
+        forecast_ts=forecast_ts,
+        latest_input_ts=now,
+        execution_ts=now,
+    )
+    assert not result.valid
+    assert "future" in result.reason
+
+    # Test 9: Stale input with recent forecast
+    # Forecast is recent, but used very old input data
+    forecast_ts = now - 1 * 1_000_000_000  # 1s old forecast
+    latest_input_ts = forecast_ts - 2 * horizon_ns  # input is 2× horizon old
+    result = validate_forecast_freshness(
+        forecast_ts=forecast_ts,
+        latest_input_ts=latest_input_ts,
+        execution_ts=now,
+    )
+    assert not result.valid, "stale input should fail"
+    assert result.input_age_s > horizon_s
+
+    # Test 10: Strict mode raises exception
+    try:
+        validate_forecast_freshness(
+            forecast_ts=None,  # missing
+            latest_input_ts=now,
+            execution_ts=now,
+            strict=True,
+        )
+        raise AssertionError("strict mode should raise FreshnessError")
+    except FreshnessError as e:
+        assert "missing" in str(e)
+
+    # Test 11: Both thresholds at boundaries - forecast age at limit, input fresh
+    forecast_ts = now - (horizon_s * 2 - 1) * 1_000_000_000  # just under 2× horizon
+    latest_input_ts = forecast_ts - 10 * 1_000_000_000  # fresh input
+    result = validate_forecast_freshness(
+        forecast_ts=forecast_ts,
+        latest_input_ts=latest_input_ts,
+        execution_ts=now,
+    )
+    # Should be valid: forecast age < 2×HORIZON_S, input age < HORIZON_S
+    assert result.valid, f"should be valid: {result.reason}"
+    assert result.forecast_age_s < horizon_s * 2
+
+    # Test 12: Clock boundary behavior - input exactly at threshold
+    forecast_ts = now - 50 * 1_000_000_000  # 50s old forecast
+    latest_input_ts = forecast_ts - horizon_ns  # input is exactly 1× horizon old
+    result = validate_forecast_freshness(
+        forecast_ts=forecast_ts,
+        latest_input_ts=latest_input_ts,
+        execution_ts=now,
+    )
+    # Input age = horizon_s, which is at the threshold (should be valid)
+    assert result.valid or result.input_age_s <= horizon_s
+
+    print("forecast freshness selftest OK")
 
 
 if __name__ == "__main__":

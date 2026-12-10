@@ -5,7 +5,8 @@ metadata:
   labels:
     app: ingest
 spec:
-  # Provisional local-testbed cadence; not a production guarantee.
+  # Collect metrics from Prometheus, persist to TimescaleDB.
+  # Fail the Job if either ingestion or persistence fails.
   schedule: "*/5 * * * *"
   concurrencyPolicy: Forbid
   jobTemplate:
@@ -14,11 +15,25 @@ spec:
       template:
         spec:
           restartPolicy: Never
+          automountServiceAccountToken: false
           containers:
             - name: ingest
               image: aiops:dev
               imagePullPolicy: IfNotPresent
-              command: ["python", "-m", "aiops.ingest"]
+              command: ["python", "-m", "aiops.ingestion.pipeline"]
+              envFrom:
+                - configMapRef:
+                    name: aiops-config
+              env:
+                - name: POSTGRES_USER
+                  valueFrom:
+                    secretKeyRef: { name: timescaledb, key: POSTGRES_USER }
+                - name: POSTGRES_PASSWORD
+                  valueFrom:
+                    secretKeyRef: { name: timescaledb, key: POSTGRES_PASSWORD }
+                - name: POSTGRES_DB
+                  valueFrom:
+                    secretKeyRef: { name: timescaledb, key: POSTGRES_DB }
               resources:
                 # Requests only, matching the local testbed's existing convention;
                 # no limit so pandas/numpy can exceed the scheduling floor if needed.

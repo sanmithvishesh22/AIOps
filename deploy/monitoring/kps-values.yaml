@@ -11,12 +11,48 @@ prometheus:
     retention: 6h
     resources:
       requests: { cpu: 200m, memory: 512Mi }
+    # Supported `sha` field in kube-prometheus-stack 92.21.2. The rendered
+    # Prometheus CR uses this when the operator creates the StatefulSet.
+    image:
+      sha: "9764044e09eb2c9e1abdb12d0f0188d4efb7384b0262d3c080f0fc59045c89ba"
 
 grafana:
   service:
     type: NodePort
     nodePort: 30300
   # default login: admin / prom-operator
+  image:
+    sha: "540b8afb775bf34aefce417e4329039daa5d44b6f2fbda6881397b1b247ca7df"
+  sidecar:
+    image:
+      sha: "52d311dcedd587421a236c4d6c621f05614c40a51386e955e0699dca97ec0880"
+  # The chart's optional Helm test image has no digest field. This test hook
+  # is not part of the deployed monitoring stack, so leave it disabled.
+  testFramework:
+    enabled: false
+
+# These are the dependency-chart names, distinct from the parent chart's
+# kubeStateMetrics/nodeExporter enablement switches.
+kube-state-metrics:
+  image:
+    # This child chart expects a complete OCI digest, including `sha256:`.
+    sha: "sha256:42cfe3723a5f058171c627537fb57a3ea0f26e4380fa18555a95cb1a1b4cfc5b"
+
+prometheus-node-exporter:
+  image:
+    # This child chart calls the field `digest`, including its algorithm.
+    digest: "sha256:8c9bac11973b94b59be88d6e11fee4429aa743c8846cdc75d65b18db33f6a106"
+
+prometheusOperator:
+  image:
+    sha: "c7edf0379b7271ef1705dce258d2bb73820e299cc95559369e9f6fc3321639ec"
+  prometheusConfigReloader:
+    image:
+      sha: "a1897c67478bc23434534e91ad3855280771196b1daf17144db9dbcb655bef71"
+  admissionWebhooks:
+    patch:
+      image:
+        sha: "8009b04dc924da9921e863c33aafad3c1fc2fb1bc33d2f6ff77523babc21c9a1"
 
 # keep the local cluster light
 alertmanager:

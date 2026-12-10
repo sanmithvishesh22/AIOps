@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+deploy/timescaledb/local-secrets.env
 node_modules/
 dist/
 build/

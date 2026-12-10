@@ -36,6 +36,11 @@ def _parser() -> argparse.ArgumentParser:
         help="ingest lookback minutes (default: WINDOW_MIN from Contract G)",
     )
     parser.add_argument(
+        "--from-db",
+        action="store_true",
+        help="read the ingestion window from TimescaleDB instead of Prometheus",
+    )
+    parser.add_argument(
         "--write",
         action="store_true",
         help="write Contract-A rows for the newest per-service anchor",
@@ -56,16 +61,40 @@ def main(argv: list[str] | None = None) -> int:
         run_selftest()
         return 0
 
-    args = _parser().parse_args(argv)
-    from ..ingestion import fetch
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.write and args.column != "p95_ms":
+        parser.error("--write is supported only for --column p95_ms")
 
     from .pipeline import assert_main_beats_baselines, run_forecast
 
     from ..core import config as common_config
 
-    frame = fetch(common_config.WINDOW_MIN if args.window is None else args.window)
+    window = common_config.WINDOW_MIN if args.window is None else args.window
+    history_diagnostics = None
+    if args.from_db:
+        from .from_db import fetch_frame, latest_contiguous_frame
+
+        if config.STEP_S != 15:
+            parser.error("--from-db requires the Sock Shop cadence STEP_S=15")
+        frame, history_diagnostics = latest_contiguous_frame(
+            fetch_frame(window), args.column
+        )
+    else:
+        from ..ingestion import fetch
+
+        frame = fetch(window)
+    if args.from_db and frame.empty:
+        message = "no finite forecast history in the selected input window"
+        if args.json:
+            print(json.dumps({"error": message, "db_history": history_diagnostics}, sort_keys=True))
+        else:
+            print(message, file=sys.stderr)
+        return 2
     run = run_forecast(frame, column=args.column)
     metrics = run.metrics()
+    if history_diagnostics is not None:
+        metrics["db_history"] = history_diagnostics
     if args.json:
         print(json.dumps(metrics, sort_keys=True))
     else:
@@ -102,6 +131,18 @@ def main(argv: list[str] | None = None) -> int:
         "this is not a validity claim",
         file=sys.stderr,
     )
+    if history_diagnostics is not None:
+        for service, info in history_diagnostics.items():
+            if (info["status"] != "ready" or info["irregular_intervals"]
+                    or info["missing_target_rows"] or info["discarded_finite_rows"]):
+                print(
+                    f"db history: {service} status={info['status']} "
+                    f"selected={info['selected_rows']} "
+                    f"irregular_intervals={info['irregular_intervals']} "
+                    f"missing_target_rows={info['missing_target_rows']} "
+                    f"discarded_finite_rows={info['discarded_finite_rows']}",
+                    file=sys.stderr,
+                )
 
     if args.write:
         from .inference import write_forecast

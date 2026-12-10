@@ -1,0 +1,29 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aiops-config
+data:
+  PROM_URL: "http://monitoring-kube-prometheus-prometheus.monitoring:9090"
+  SOCK_NS: "sock-shop"
+  WINDOW_MIN: "15"
+  STEP_S: "15"
+  SLO_P95_MS: "300"
+  SLO_ERROR_RATE: "0.01"
+  SLO_WINDOW_S: "60"
+  HORIZON_S: "120"
+  SLO_MAJOR_P95_MS: "450"
+  # M3.1 — trace backend for the RCA lane. EMPTY by default: with no
+  # endpoint the RCA graph is the labelled static fallback. Set it when the
+  # trace backend is deployed (deploy/observability):
+  #   RCA_TRACE_ENDPOINT: "http://jaeger-query.jaeger.svc.cluster.local"
+  # The value is the BASE URL — the reader appends /api/traces itself.
+  RCA_TRACE_ENDPOINT: ""
+  RCA_TRACE_SERVICES: "front-end"
+  RCA_TRACE_LOOKBACK: "1h"
+  RCA_TRACE_LIMIT: "100"
+  RCA_TRACE_TIMEOUT_S: "5"
+  RCA_TRACE_BACKEND: "jaeger"
+  # M3.4 — namespace the durable cooldown/recovery Lease lives in. It is the
+  # namespace of the workloads being scaled, not a namespace named after a
+  # service.
+  SCALER_LEASE_NAMESPACE: "sock-shop"

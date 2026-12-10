@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# M3.1 — trace backend. OPT-IN: this overlay is NOT part of `make deploy`
+# or `cluster/bootstrap.sh`; it is applied explicitly during an authorized
+# acceptance run:
+#
+#   kubectl apply -k deploy/observability
+#
+# It only adds the Jaeger backend. The workloads are instrumented afterwards
+# by deploy/observability/instrument-sockshop.sh (which sets the same env var
+# the pinned upstream revision uses and does NOT replace the pinned images).
+resources:
+  - jaeger.yaml

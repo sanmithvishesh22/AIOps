@@ -75,4 +75,4 @@ def write_inference(
         return 0
     # Validate before opening a connection: a malformed writer fails offline.
     store.normalize(rows)
-    return store.write(rows)
+    return store.write_idempotent(rows)

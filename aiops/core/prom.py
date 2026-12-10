@@ -1,19 +1,12 @@
 """Thin Prometheus HTTP API client. Just enough to pull range windows and parse
 them into per-series numpy arrays for the ML modules. No new deps beyond requests.
 
-Contract B (frozen, option A): consumers call the q_* executors or range_query and
-never hand-roll PromQL. Each q_* returns every Sock Shop service in one query,
-every series carrying a `name` label = service; filter the returned list by that
-label for one service. The six executors cover the Contract-C feature columns:
-q_latency_p95, q_error_rate, q_rps (from the well-labeled request_* http metrics),
-q_replicas (kube-state-metrics), q_cpu, q_mem (cAdvisor joined to pod labels).
+Consumers call the q_* executors or range_query and never hand-roll PromQL. Each
+executor normalizes its output to a `name` label for the ingestion bridge.
 
-ponytail: every executor assumes the Sock Shop request metrics carry a `name`
-label (service) and that q_replicas/q_cpu/q_mem's kube-state-metrics/cAdvisor label
-names + the kube_pod_labels join hold on this cluster. These vary by setup. Verify
-the labels once against the live testbed (ticket A1) and adjust the PromQL if a
-series comes back empty — the frame-assembly logic in ingest.py does not depend on
-the labels being right, only on each series carrying a resolvable service name.
+Request metrics use the ServiceMonitor target's `job` label; CPU and memory use
+cAdvisor joined to deduplicated kube-state-metrics pod owners. Health and metrics
+routes are included whenever the application exports observations for them.
 """
 from __future__ import annotations
 import time
@@ -63,19 +56,23 @@ def q_latency_p95(window: int | None = None):
     """p95 latency in ms, per service, over the last `window` minutes (all services)."""
     start, end, step = _window(window)
     return range_query(
-        f'label_replace(histogram_quantile(0.95, sum(rate(request_duration_seconds_bucket'
-        f'{{namespace="{config.SOCK_NS}"}}[1m])) by (le, service, name)) * 1000,'
-        f' "name", "$1", "service", "(.+)")',
+        f'label_replace(histogram_quantile(0.95, '
+        f'sum by (le, job) (rate(request_duration_seconds_bucket'
+        f'{{namespace="{config.SOCK_NS}"}}[1m]))) * 1000, '
+        f'"name", "$1", "job", "(.+)")',
         start, end, step)
 
 
 def q_error_rate(window: int | None = None):
     """5xx error ratio, per service, over the last `window` minutes (all services)."""
     start, end, step = _window(window)
+    total = (f'sum by (job) (rate(request_duration_seconds_count'
+             f'{{namespace="{config.SOCK_NS}"}}[1m]))')
+    errors = (f'sum by (job) (rate(request_duration_seconds_count'
+              f'{{namespace="{config.SOCK_NS}",status_code=~"5.."}}[1m]))')
     return range_query(
-        'sum(rate(request_duration_seconds_count{status_code=~"5..",'
-        'job=~".*sock-shop.*"}[1m])) by (name) '
-        '/ sum(rate(request_duration_seconds_count{job=~".*sock-shop.*"}[1m])) by (name)',
+        f'label_replace(({errors} or on (job) (0 * {total})) / {total}, '
+        f'"name", "$1", "job", "(.+)")',
         start, end, step)
 
 
@@ -90,20 +87,30 @@ def q_replicas(window: int | None = None):
         start, end, step)
 
 
-# cAdvisor/kube-state-metrics have no `name` label, so join pod labels
-# (Sock Shop pods carry label `name=<service>`, exposed as kube_pod_labels.label_name)
-# and expose it as `name` to match the http-metric helpers above.
-_POD_JOIN = (' * on(namespace,pod) group_left(name) label_replace('
-             'kube_pod_labels{{namespace="{ns}"}}, "name", "$1", "label_name", "(.+)")')
+def _pod_owner_join() -> str:
+    """Join cAdvisor rows to unique ReplicaSet owners and expose the service name.
+
+    Duplicate kube-state-metrics scrapes can expose the same pod owner more than
+    once; reduce those copies before the vector match to keep joins one-to-one.
+    """
+    owner = (
+        f'max by (namespace,pod,owner_name) (kube_pod_owner{{namespace="{config.SOCK_NS}", '
+        'owner_kind="ReplicaSet", owner_is_controller="true", '
+        'owner_name!~".*-db-[a-z0-9]{9,10}"})'
+    )
+    return (
+        ' * on(namespace,pod) group_left(name) label_replace('
+        f'{owner}, "name", "$1", "owner_name", "(.+)-[a-z0-9]{{9,10}}")'
+    )
 
 
 def q_cpu(window: int | None = None):
     """CPU cores in use, per service, over the last `window` minutes (all services)."""
     start, end, step = _window(window)
     return range_query(
-        ('sum by (name) (rate(container_cpu_usage_seconds_total'
-         '{{namespace="{ns}", container!="", container!="POD"}}[1m])' + _POD_JOIN + ')'
-         ).format(ns=config.SOCK_NS),
+        f'sum by (name) (rate(container_cpu_usage_seconds_total'
+        f'{{namespace="{config.SOCK_NS}",container!="",container!="POD"}}[1m])'
+        f'{_pod_owner_join()})',
         start, end, step)
 
 
@@ -111,18 +118,19 @@ def q_mem(window: int | None = None):
     """Working-set memory in bytes, per service, over the last `window` minutes."""
     start, end, step = _window(window)
     return range_query(
-        ('sum by (name) (container_memory_working_set_bytes'
-         '{{namespace="{ns}", container!="", container!="POD"}}' + _POD_JOIN + ')'
-         ).format(ns=config.SOCK_NS),
+        f'sum by (name) (container_memory_working_set_bytes'
+        f'{{namespace="{config.SOCK_NS}",container!="",container!="POD"}}'
+        f'{_pod_owner_join()})',
         start, end, step)
 
 
 def q_rps(window: int | None = None):
     """Requests per second, per service, over the last `window` minutes (all services).
-    Reuses the well-labeled request_duration_seconds_count — no label join needed."""
+    Uses the ServiceMonitor target's `job` label as the service identity."""
     start, end, step = _window(window)
     return range_query(
-        'sum(rate(request_duration_seconds_count{job=~".*sock-shop.*"}[1m])) by (name)',
+        f'label_replace(sum by (job) (rate(request_duration_seconds_count'
+        f'{{namespace="{config.SOCK_NS}"}}[1m])), "name", "$1", "job", "(.+)")',
         start, end, step)
 
 

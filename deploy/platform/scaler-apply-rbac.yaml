@@ -1,0 +1,58 @@
+# M3.4 — Lease-backed cooldown persistence + live scaling permissions.
+#
+# OPT-IN. This file is deliberately NOT in any kustomization, so neither
+# `make deploy` nor `cluster/bootstrap.sh` ever applies it. It is applied
+# explicitly, only for an authorized acceptance run:
+#
+#   kubectl apply -f deploy/platform/scaler-apply-rbac.yaml
+#
+# and removed again afterwards:
+#
+#   kubectl delete -f deploy/platform/scaler-apply-rbac.yaml
+#
+# WHY THE SPLIT
+# `deploy/platform/scaler-rbac.yaml` grants the scaler READ access to the
+# Sock Shop deployments. That is enough for a dry run and stays in place at
+# all times. This file adds the two things a live apply needs:
+#
+#   * apps/deployments/scale — the Scale SUBRESOURCE the live client PATCHes
+#     (`K8sScaleClient.scale` -> patch_namespaced_deployment_scale). The
+#     parent `deployments` resource does NOT grant this.
+#   * coordination.k8s.io/leases — the durable cooldown/recovery record
+#     (M3.4). The lease lives in the namespace of the workloads being scaled,
+#     so the Role is namespaced to sock-shop.
+#
+# Scope: namespaced Role only (no ClusterRole), one namespace, one
+# ServiceAccount, verbs limited to what the scaler actually calls.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aiops-scaler-apply
+  namespace: sock-shop
+rules:
+  # Read the current replica count of the managed deployments.
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get"]
+  # Apply the replica count: the scaler PATCHes the Scale subresource.
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale"]
+    verbs: ["get", "patch", "update"]
+  # Durable cooldown + recovery state (M3.4).
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aiops-scaler-apply
+  namespace: sock-shop
+subjects:
+  - kind: ServiceAccount
+    name: aiops-scaler
+    namespace: aiops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aiops-scaler-apply

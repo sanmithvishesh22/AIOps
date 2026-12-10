@@ -57,8 +57,9 @@ def prepare_dataset(
     data = data[data["label_valid"]].copy()
     if data.empty:
         raise ValueError(
-            "no rows with a fully observed label window; collect at least H "
-            "seconds of history"
+            "no rows with complete finite p95/error-rate observations at every "
+            "expected sample across the full label horizon; check metric gaps "
+            "or collect a longer contiguous history"
         )
     return data.sort_values(["ts", "service"], kind="mergesort").reset_index(drop=True), feature_cols
 

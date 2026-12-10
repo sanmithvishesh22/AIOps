@@ -46,8 +46,13 @@ def sample_inference_rows():
          "value": 5, "meta": {"current": 3, "reason": "forecast_breach",
                               "cooldown_s": 30, "bounds": [2, 10]}},
         {"ts": ts, "module": "explain", "service": "orders", "kind": "attribution",
-         "value": 0.55, "meta": {"target_module": "detect",
-                                 "shap": {"p95_ms": 0.55, "cpu": 0.30}}},
+         "value": 0.55, "meta": {
+             "target_module": "detect", "incident_id": "inc-1",
+             "method": "feature_deviation",
+             "attributions": {"p95_ms": 0.55, "error_rate": 0.0,
+                              "cpu": 0.30, "mem": 0.10,
+                              "replicas": 0.0, "rps": 0.05},
+         }},
     ]
 
 

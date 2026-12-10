@@ -42,9 +42,11 @@ dashboard.
 
 ## Stack decisions (defaults — say if you want them changed)
 
-- **ML / services:** Python 3.11, FastAPI for anything with an endpoint,
-  plain scripts/CronJobs for batch inference. scikit-learn, PyTorch (LSTM AE),
-  Prophet, SHAP.
+- **ML / services:** Python 3.11. Batch inference runs as CronJobs; the
+  dashboard read-API is Express. scikit-learn (Isolation Forest) and PyTorch
+  (LSTM autoencoder) are runtime dependencies. Prophet is an optional backend
+  and is not installed by default. Explainability is the documented
+  feature-deviation attribution, not SHAP or causal inference.
 - **Analytics store:** Prometheus is the *live* metrics source of truth
   (k8s-native, already scraping Sock Shop). ML modules read recent windows from
   Prometheus via its HTTP API and write their **inference results**
@@ -52,19 +54,19 @@ dashboard.
   Postgres/Timescale StatefulSet — so results are queryable and joinable for the
   dashboard and the experiment analysis. Raw metrics stay in Prometheus; only
   derived signals land in Timescale. This keeps ingestion thin.
-- **Dashboard:** React (Vite) + a small Express read-API over TimescaleDB.
-- **Packaging:** each module is its own container + a kustomize base; overlays
-  for `local` (kind) now, room for others later.
+- **Dashboard:** React (Vite) UI + a small Express read-API over TimescaleDB.
+- **Packaging:** each module ships in shared images with a kustomize base;
+  overlays for `local` (kind) now, room for others later.
 - **Repo:** monorepo, one directory per concern.
 
 ## Data flow
 
 ```
-Sock Shop pods ──(OTel/Prometheus scrape)──► Prometheus (raw metrics, TSDB)
+Sock Shop pods ──(Prometheus scrape)──► Prometheus (raw metrics, TSDB)
                                                   │
                     ┌─────────────────────────────┤ read recent windows (HTTP API)
                     ▼                             ▼
-              ingest bridge                 ML modules (batch/stream)
+              ingestion bridge              ML modules (batch CronJobs)
               (feature windows)      detect · rca · predict · forecast
                     │                             │
                     └──────────► TimescaleDB ◄─────┘  (inference results)
@@ -72,36 +74,46 @@ Sock Shop pods ──(OTel/Prometheus scrape)──► Prometheus (raw metrics, 
                     ┌────────────────┼───────────────────┐
                     ▼                ▼                    ▼
               scaler controller   dashboard (React)   remediation approver
-              forecast → replicas   + explain (SHAP)    human-in-the-loop
+              forecast → replicas  + explainability    human-in-the-loop
                     │                                     │
                     └──────────► Kubernetes API (scale Deployments) ◄┘
 
 Chaos Mesh ──(inject faults on a schedule)──► Sock Shop   [experiment harness drives this]
 k6 load Job ──(traffic regimes)────────────► Sock Shop
+
+Optional trace path (opt-in): Sock Shop ──Zipkin──► Jaeger ──Jaeger query API──► RCA
+edges. With no trace backend the RCA graph is the labelled static fallback.
 ```
 
 ## Modules
 
-1. **Ingestion / observability** (`aiops/ingest`) — OTel Collector config +
-   a bridge that pulls per-service windows (p95 latency, error rate, CPU, mem,
-   replica count, RPS) from Prometheus and shapes features for the ML modules.
-2. **Anomaly detection** (`aiops/detect`) — Isolation Forest (fast,
-   per-service baseline) + an LSTM autoencoder (temporal). Writes flags + scores.
-3. **Root-cause localization** (`aiops/rca`) — ranks services by severity and
-   a simple service-graph propagation. Names the likely culprit. (Ranking, not
-   causal proof — see guardrails.)
-4. **Failure prediction** (`aiops/predict`) — predicts near-term SLO breach
+1. **Ingestion / observability** (`aiops/ingestion`) — pulls per-service windows
+   (p95 latency, error rate, CPU, mem, replica count, RPS) from Prometheus,
+   shapes Contract-C features, and persists them through
+   `aiops/ingest_watcher`.
+2. **Anomaly detection** (`aiops/detection`) — Isolation Forest (fast,
+   per-service baseline) plus an LSTM autoencoder (temporal). Writes flags and
+   scores.
+3. **Root-cause localization** (`aiops/rca`) — ranks services by severity and a
+   service-graph propagation. Names the likely culprit. (Ranking, not causal
+   proof — see guardrails.) Trace-derived edges are preferred when an approved
+   Jaeger/OTLP source is configured; the static graph is the labelled fallback.
+4. **Failure prediction** (`aiops/prediction`) — predicts near-term SLO breach
    (occurrence + a severity proxy) at horizon *H* from the feature windows.
-5. **Capacity forecasting** (`aiops/forecast`) — Prophet/LSTM forecast of
-   per-service load/latency; feeds the scaler.
-6. **Human-approved remediation** (`aiops/remediate`) — proposes an action
-   (scale, restart, rollout), waits for explicit approval, applies via k8s API,
-   logs the decision.
-7. **Explainability** (`aiops/explain`) — SHAP/LIME over the detector and
-   predictor so a flag/prediction comes with feature attributions.
+5. **Capacity forecasting** (`aiops/forecasting`) — seasonal/harmonic forecast
+   of per-service load/latency (Prophet is an optional backend); feeds the
+   scaler. Freshness is enforced at the scaling decision boundary.
+6. **Human-approved remediation** (`aiops/remediation`) — proposes an action
+   (scale, restart, rollout), waits for explicit approval, applies via the k8s
+   API, and logs the decision.
+7. **Explainability** (`aiops/explainability`) — normalizes per-feature
+   deviations from a service baseline so a flag comes with documented
+   attribution weights. These are heuristics, not SHAP or causal proof.
 
-Plus the **scaler** (`aiops/scaler`, the contribution) and the
-**experiment harness** (`experiment/`).
+Plus the **scaler** (`aiops/scaling`, the contribution) and the **experiment
+harness** (`experiment/`). Thin compatibility packages (`aiops/forecast`,
+`aiops/predict`, `aiops/scaler`, `aiops/remediate`, `aiops/explain`) keep the
+older documented command names working.
 
 ## How the experiment uses the platform
 
@@ -127,31 +139,36 @@ aiops-platform/
   README.md                quickstart
   Makefile                 one-liners: up / down / deploy / load / chaos
   cluster/
-    kind-config.yaml       local cluster (port maps for dashboard/grafana)
-    bootstrap.sh           create cluster + install charts (Sock Shop, kps, Chaos Mesh)
+    kind-*.yaml            disposable cluster profiles (ports do not collide)
+    bootstrap.sh           create a disposable cluster + install charts
+    preflight.sh           offline deployment preflight (no cluster mutation)
   deploy/                  kustomize bases + local overlay for our components
     timescaledb/
-    monitoring/            ServiceMonitors for Sock Shop
-    platform/              our module Deployments/CronJobs
-  aiops/                our code (one dir per module)
-    common/                shared: prom client, timescale client, config
-    ingest/ detect/ rca/ predict/ forecast/ scaler/ remediate/ explain/
-    dashboard/             React + Express
+    monitoring/            kube-prometheus-stack values + Sock Shop ServiceMonitor
+    platform/              our module CronJobs, dashboard, ConfigMap, RBAC
+    observability/         opt-in Jaeger overlay (not applied by default)
+  aiops/                   our code (one package per module)
+    core/                  shared: prom client, Timescale client, config, fixtures
+    ingestion/ ingest_watcher/ detection/ rca/ prediction/ forecasting/
+    explainability/ remediation/ scaling/ dashboard/
   experiment/              harness: load regimes, fault schedules, analysis
-  docs/
+  migrations/              versioned TimescaleDB migrations
+  docs/                    contracts, deployment, runbooks
 ```
 
-## Build order
+## Build status
 
-1. Cluster bootstrap + testbed (kind, Sock Shop, Prometheus, Chaos Mesh) — task #10
-2. TimescaleDB + `aiops/common` clients + Module 1 ingestion — task #11
-3. Modules 2–5 (detect, rca, predict, forecast) — task #12
-4. Scaler + experiment harness (after the six decisions) — task #13
-5. Modules 6–7 + dashboard — task #14
+The seven modules, the forecast-assisted scaler, the dashboard and the
+experiment harness are implemented. Offline checks (`make selftest`, pytest,
+the dashboard API/UI suites, kustomize rendering, `cluster/preflight.sh`) are
+the validation boundary in this repository. A live end-to-end run still requires
+an isolated, sufficiently sized Kind cluster; see `docs/DEPLOYMENT.md`.
 
-## Constraint on this environment
+## Validation boundary
 
-This assistant session has **no shell** and cannot run kind/kubectl/docker. All
-cluster/testbed steps run on your Mac. Every module ships a **self-check**
-(`python -m module --selftest` or a `test_*.py`) that runs without a cluster, so
-logic is verifiable offline; cluster wiring is verified by you via the Makefile.
+This worktree has shell access, but the existing `kind-aiops` cluster is
+protected and is not a deployment target for these checks. Live cluster steps
+are intentionally left to an authorized disposable environment. Every module
+ships an offline self-check (`python -m aiops.<module> --selftest` or pytest),
+so logic is verifiable without a cluster; static deployment checks verify the
+manifests, not a running testbed.

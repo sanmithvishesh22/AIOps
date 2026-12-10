@@ -180,7 +180,11 @@ def _check_controller_run() -> None:
         anchor_provenance=anchor.provenance,
     )
     now = float(frame["ts"].max())
-    run = controller.run(frame, now_ts=now)
+    dry_run = controller.run(frame, now_ts=now)
+    assert dry_run.outcomes[0].target is not None
+    assert not client.calls, "default controller execution must not scale"
+
+    run = controller.run(frame, now_ts=now, apply=True)
 
     # scored targets are bounded and coherent
     assert not run.errors
@@ -216,13 +220,13 @@ def _check_controller_run() -> None:
         anchor_rps=anchor.rps_per_replica,
         anchor_provenance=anchor.provenance,
     )
-    run_fresh = controller_fresh.run(frame, now_ts=now)
+    run_fresh = controller_fresh.run(frame, now_ts=now, apply=True)
     after = [(r["ts"], r["service"], r["kind"], r["value"], str(r["meta"])) for r in run_fresh.rows]
     assert after == before, "same inputs must reproduce identical rows"
 
     # PS-4 settled replay on the SAME controller: target equals the applied
     # count, so the gate says no_change and NO new scale call happens
-    run_settled = controller.run(frame, now_ts=now)
+    run_settled = controller.run(frame, now_ts=now, apply=True)
     assert len(client.calls) == 1, "no supplemental scale call on a settled target"
     assert all(o.target == run.outcomes[0].target for o in run_settled.outcomes
                if o.target is not None), "settled replay keeps the same target"
@@ -255,7 +259,7 @@ def _check_failures_and_fail_closed() -> None:
     controller = build()
     client = controller.client  # type: ignore[assignment]
     client.fail_burst("a-service", config.MAX_ATTEMPTS)
-    run = controller.run(frame, now_ts=now + config.COOLDOWN_UP_S + 1)
+    run = controller.run(frame, now_ts=now + config.COOLDOWN_UP_S + 1, apply=True)
     assert run.errors, "a-service must abort the batch"
     assert not any(s == "front-end" for s, _r, _a in client.calls), \
         "no scale call may hit later services after an abort (no half-apply)"
@@ -270,9 +274,10 @@ def _check_failures_and_fail_closed() -> None:
         anchor_provenance=_anchor().provenance,
         sleep=sleeps.append,
     )
-    run2 = c2.run(
-        _linear_rps_frame({"front-end": 300.0}), now_ts=now + 10_000.0
-    )
+    # Use now_ts close to frame max to satisfy M3.3 freshness check
+    frame2 = _linear_rps_frame({"front-end": 300.0})
+    frame2_now = float(frame2["ts"].max())
+    run2 = c2.run(frame2, now_ts=frame2_now, apply=True)
     assert not run2.errors and run2.applied == ["front-end"], \
         "retry after a transient failure must apply"
 

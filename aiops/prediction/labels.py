@@ -9,8 +9,8 @@ Decision 1/6 from ``experiment/DECISIONS.md``:
   ``[0, H]`` (a severity proxy, not a causal measurement).
 
 The label window is strictly forward: the row at ``t`` is excluded, because the
-predictor must not be handed the outcome it is trying to predict.  A NaN metric
-is never fabricated into a breach.
+predictor must not be handed the outcome it is trying to predict. Missing metrics
+or cadence gaps make a forward window invalid, so they cannot become negative labels.
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from ..core import config as common_config
 from . import config
 
 KEY_COLUMNS = ["ts", "service"]
@@ -59,13 +60,15 @@ def severity_masks(
     frame: pd.DataFrame,
     cfg: SeverityThresholds | None = None,
 ) -> tuple[pd.Series, pd.Series]:
-    """Return ``(major, minor)`` boolean masks; NaN metrics grade as non-breaches."""
+    """Return breach masks; NaN and infinite metrics do not create positives."""
     cfg = cfg or thresholds()
     missing = [c for c in ("p95_ms", "error_rate") if c not in frame.columns]
     if missing:
         raise ValueError(f"severity needs columns: {missing}")
-    p95 = pd.to_numeric(frame["p95_ms"], errors="coerce").astype(float)
-    err = pd.to_numeric(frame["error_rate"], errors="coerce").astype(float)
+    p95 = (pd.to_numeric(frame["p95_ms"], errors="coerce").astype(float)
+           .replace([np.inf, -np.inf], np.nan))
+    err = (pd.to_numeric(frame["error_rate"], errors="coerce").astype(float)
+           .replace([np.inf, -np.inf], np.nan))
     major = p95.gt(cfg.major_p95_ms) | err.gt(cfg.slo_error_rate)
     minor = (~major) & p95.gt(cfg.slo_p95_ms) & p95.le(cfg.major_p95_ms)
     return major.fillna(False), minor.fillna(False)
@@ -173,9 +176,30 @@ def label_frame(
             has_major = bool(window_major.any())
             y_major[row_pos] = has_major
             dur_est[row_pos] = min(float(horizon), float(coverage[window_major].sum()))
-            valid[row_pos] = bool(ends[i] <= times[-1] + 1e-9)
+            expected = times[i] + np.arange(
+                common_config.STEP_S,
+                horizon + 1e-9,
+                common_config.STEP_S,
+                dtype=float,
+            )
+            complete_grid = (
+                expected.size > 0
+                and len(window_times) == len(expected)
+                and np.allclose(window_times, expected, rtol=0.0, atol=1e-5)
+            )
+            future_p95 = service_p95[start:stop]
+            future_err = service_err[start:stop]
+            complete_metrics = (
+                np.isfinite(future_p95).all()
+                and np.isfinite(future_err).all()
+                and (future_p95 >= 0.0).all()
+                and ((future_err >= 0.0) & (future_err <= 1.0)).all()
+            )
+            valid[row_pos] = bool(
+                ends[i] <= times[-1] + 1e-9 and complete_grid and complete_metrics
+            )
 
-            if use_taxonomy and has_major:
+            if use_taxonomy and has_major and valid[row_pos]:
                 max_p95 = float(np.nanmax(service_p95[start:stop]))
                 max_err = float(np.nanmax(service_err[start:stop]))
                 failure_mode[row_pos] = classify_failure_mode(max_p95, max_err, cfg)

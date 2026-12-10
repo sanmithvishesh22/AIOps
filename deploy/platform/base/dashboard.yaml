@@ -1,0 +1,66 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dashboard
+  labels: { app.kubernetes.io/name: dashboard }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: dashboard }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: dashboard }
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: api
+          image: aiops-dashboard-api:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: api
+              containerPort: 8081
+          envFrom:
+            - configMapRef: { name: aiops-config }
+          env:
+            - name: POSTGRES_USER
+              valueFrom: { secretKeyRef: { name: timescaledb, key: POSTGRES_USER } }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: timescaledb, key: POSTGRES_PASSWORD } }
+            - name: POSTGRES_DB
+              valueFrom: { secretKeyRef: { name: timescaledb, key: POSTGRES_DB } }
+          readinessProbe:
+            exec:
+              command:
+                - node
+                - -e
+                - "fetch('http://127.0.0.1:8081/api/anomalies').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+            periodSeconds: 10
+            timeoutSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 100m, memory: 192Mi }
+        - name: ui
+          image: aiops-dashboard-ui:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 80
+          readinessProbe:
+            httpGet: { path: /, port: http }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 25m, memory: 32Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dashboard
+  labels: { app.kubernetes.io/name: dashboard }
+spec:
+  type: NodePort
+  selector: { app.kubernetes.io/name: dashboard }
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      nodePort: 30080

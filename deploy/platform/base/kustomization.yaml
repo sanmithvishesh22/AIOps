@@ -5,4 +5,9 @@ namespace: aiops
 # (ingest, detect, rca, predict, forecast, scaler, remediate, explain, dashboard).
 # Dev 1 is the only editor of this shared list.
 resources:
+  - aiops-config.yaml
+  - database-bootstrap-cronjob.yaml
   - ingest-cronjob.yaml
+  - workflow-cronjobs.yaml
+  - scaler.yaml
+  - dashboard.yaml

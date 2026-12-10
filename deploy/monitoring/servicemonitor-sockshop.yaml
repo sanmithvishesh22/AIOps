@@ -1,7 +1,6 @@
-# Tell Prometheus to scrape Sock Shop. Sock Shop services expose Prometheus
-# metrics (request_duration_seconds_*) on their HTTP port. Adjust `port` /
-# `path` / matchLabels to match the manifests you actually deployed — the
-# upstream complete-demo.yaml labels services with `name: <svc>`.
+# Scrape Sock Shop HTTP Services with a named `http` port at /metrics. This
+# discovers available families but does not guarantee request histograms exist.
+# The pinned upstream manifest labels Services with `name: <svc>`.
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:

@@ -24,10 +24,12 @@ CREATE TABLE IF NOT EXISTS inference (
 );
 CREATE INDEX IF NOT EXISTS inference_lookup ON inference (module, service, kind, ts DESC);
 """
+EXTENSION = "CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;"
 HYPERTABLE = "SELECT create_hypertable('inference','ts',if_not_exists=>TRUE);"
 
 INSERT = ("INSERT INTO inference(ts, module, service, kind, value, meta) "
           "VALUES (to_timestamp(%s), %s, %s, %s, %s, %s)")
+INSERT_IDEMPOTENT = INSERT + " ON CONFLICT (ts, module, service, kind) DO NOTHING"
 
 
 def _connect():
@@ -37,11 +39,9 @@ def _connect():
 
 def init():
     with _connect() as c, c.cursor() as cur:
+        cur.execute(EXTENSION)
         cur.execute(DDL)
-        try:
-            cur.execute(HYPERTABLE)
-        except Exception:
-            pass  # plain Postgres without the Timescale ext still works
+        cur.execute(HYPERTABLE)
 
 
 def normalize(rows):
@@ -65,6 +65,16 @@ def write(rows):
     with _connect() as c, c.cursor() as cur:
         cur.executemany(INSERT, tuples)
     return len(tuples)
+
+
+def write_idempotent(rows):
+    """Insert inference rows once, using the table's unique inference key."""
+    tuples = normalize(rows)
+    if not tuples:
+        return 0
+    with _connect() as c, c.cursor() as cur:
+        cur.executemany(INSERT_IDEMPOTENT, tuples)
+        return cur.rowcount
 
 
 def _recent_sql(module, kind, service, since):
@@ -151,8 +161,8 @@ def _selftest():
         sys.modules.pop("psycopg2", None)
         if saved is not None:
             sys.modules["psycopg2"] = saved
-    assert init_sql == [DDL, HYPERTABLE, DDL, HYPERTABLE], \
-        "each init() must issue the guarded DDL then create_hypertable"
+    assert init_sql == [EXTENSION, DDL, HYPERTABLE] * 2, \
+        "each init() must ensure Timescale, then create the guarded hypertable"
     assert init_dsns == [config.TIMESCALE_DSN] * 2, "init() must use config.TIMESCALE_DSN"
     ddl_flat = " ".join(DDL.split())
     assert "CREATE TABLE IF NOT EXISTS inference" in ddl_flat
@@ -163,6 +173,7 @@ def _selftest():
     assert ("CREATE INDEX IF NOT EXISTS inference_lookup "
             "ON inference (module, service, kind, ts DESC)") in ddl_flat
     assert "create_hypertable('inference','ts',if_not_exists=>TRUE)" in HYPERTABLE
+    assert EXTENSION == "CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;"
 
     # insert+read round-trip with psycopg2 mocked (no driver needed) — proves write()
     # normalizes+INSERTs and recent() maps SELECT rows to column-keyed dicts.

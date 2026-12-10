@@ -44,8 +44,8 @@ def server_clamp(replicas: int) -> int:
     return int(min(max(int(replicas), lo), hi))
 
 
-class K8sScaleClient(ScaleClient):
-    """Live apps/v1 scale client. Needs the kubernetes package + a cluster."""
+class K8sReadOnlyScaleClient(ScaleClient):
+    """Live Kubernetes reader used for dry-run replica recommendations."""
 
     def __init__(self, namespace: str | None = None) -> None:
         self.namespace = namespace or common_namespace()
@@ -69,6 +69,10 @@ class K8sScaleClient(ScaleClient):
         api = self._api()
         deployment = api.read_namespaced_deployment(service, self.namespace)
         return int(deployment.spec.replicas or 0)
+
+
+class K8sScaleClient(K8sReadOnlyScaleClient):
+    """Mutating apps/v1 Scale client; use only after explicit ``--apply``."""
 
     def scale(self, service: str, replicas: int) -> int:
         target = server_clamp(replicas)
@@ -139,6 +143,7 @@ class MockScaleClient(ScaleClient):
 __all__ = [
     "ScaleAPIError",
     "ScaleClient",
+    "K8sReadOnlyScaleClient",
     "K8sScaleClient",
     "MockScaleClient",
     "server_clamp",

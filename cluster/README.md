@@ -27,10 +27,11 @@ Helm index (`https://charts.chaos-mesh.org/index.yaml`) and the SHA-256 of the
 downloaded `.tgz`. Values and templates cited below come from that extracted
 release artifact, not from the project's `master` branch.
 
-**This digest is evidence from the inspected artifact, not runtime digest
-enforcement.** `cluster/bootstrap.sh` pins `--version 2.8.7` but does not verify
-the chart digest at install time, and `helm repo add ... || true` can keep an
-existing repository entry. If provenance matters on a given machine, run
+**This digest is evidence from the inspected artifact, not runtime chart-digest
+enforcement.** `cluster/bootstrap.sh` pins `--version 2.8.7` and supplies the
+three active Chaos Mesh image digests through its component-tag overrides, but
+it does not verify the chart digest at install time, and `helm repo add ... || true`
+can keep an existing repository entry. If provenance matters on a given machine, run
 `helm repo list`, `helm pull chaos-mesh/chaos-mesh --version 2.8.7`, and compare
 the tarball SHA-256 before installing.
 
@@ -204,7 +205,9 @@ documented so the remaining risk is not mistaken for a complete boundary.
 3. Diff `values.yaml`, `values.schema.json`, the CRD scopes, and the
    controller/dashboard/DNS RBAC templates against 2.8.7.
 4. Update `--version` in `cluster/bootstrap.sh`, this file, and the constants in
-   `cluster/chaos_scope_offline_test.py`.
+   `cluster/chaos_scope_offline_test.py`; separately re-resolve and update the
+   three controller, daemon and dashboard image digests in the bootstrap and
+   its guard.
 5. Run `make security-test` (or `python cluster/chaos_scope_offline_test.py`).
 6. When Helm is available, render and inspect before deploying:
 
@@ -213,6 +216,9 @@ documented so the remaining risk is not mistaken for a complete boundary.
      --namespace chaos-mesh --values cluster/chaos-mesh-values.yaml \
      --set chaosDaemon.runtime=containerd \
      --set chaosDaemon.socketPath=/run/containerd/containerd.sock \
+     --set controllerManager.image.tag=<tag>@sha256:<digest> \
+     --set chaosDaemon.image.tag=<tag>@sha256:<digest> \
+     --set dashboard.image.tag=<tag>@sha256:<digest> \
      > /tmp/chaos-mesh-rendered.yaml
    ```
 
@@ -269,3 +275,11 @@ documented so the remaining risk is not mistaken for a complete boundary.
 - Live cluster scenarios (authorized `sock-shop` experiment accepted,
   other-namespace experiment rejected, unauthorized identity blocked, cleanup
   works) — **not executed** (no cluster, kubectl, kind or Docker).
+
+# Bootstrap and platform deployment
+
+The current Kind setup sequence, prerequisites, external database Secret handling,
+image build/load paths, schema initialization/migration, readiness checks and
+recovery guidance are documented in [`docs/DEPLOYMENT.md`](../docs/DEPLOYMENT.md).
+The bootstrap script is `cluster/bootstrap.sh`; static repository checks do not
+prove a clean-cluster deployment.

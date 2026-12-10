@@ -1,15 +1,28 @@
 """Shared config, env-driven. In-cluster defaults point at the service DNS names
 the bootstrap installs; override via env for local/offline runs."""
 import os
+from urllib.parse import quote
+
+
+def _timescale_dsn(environ):
+    explicit = environ.get("TIMESCALE_DSN")
+    if explicit:
+        return explicit
+    user = environ.get("POSTGRES_USER")
+    password = environ.get("POSTGRES_PASSWORD")
+    database = environ.get("POSTGRES_DB")
+    if user and password and database:
+        return (
+            f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}"
+            f"@timescaledb.aiops:5432/{quote(database, safe='')}"
+        )
+    return "postgresql://aiops:aiops@timescaledb.aiops:5432/aiops"
 
 # Prometheus (raw metrics source of truth)
 PROM_URL = os.environ.get("PROM_URL", "http://monitoring-kube-prometheus-prometheus.monitoring:9090")
 
 # TimescaleDB (inference results)
-TIMESCALE_DSN = os.environ.get(
-    "TIMESCALE_DSN",
-    "postgresql://aiops:aiops@timescaledb.aiops:5432/aiops",
-)
+TIMESCALE_DSN = _timescale_dsn(os.environ)
 
 # Services under test and the metric window defaults
 SOCK_NS = os.environ.get("SOCK_NS", "sock-shop")

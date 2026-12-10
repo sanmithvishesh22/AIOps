@@ -1,0 +1,158 @@
+# M3.1 — trace backend + instrumented Sock Shop workloads (OPT-IN).
+#
+# WHY THIS FILE EXISTS
+# The pinned Sock Shop revision ships a trace path that the platform never
+# deployed:
+#
+#   * deploy/kubernetes/manifests-jaeger/jaeger.yaml   (Jaeger all-in-one)
+#   * deploy/kubernetes/manifests-jaeger/{catalogue,payment,user}-dep.yaml
+#     (the same workloads with ZIPKIN=... pointing at Jaeger)
+#
+# at revision 9dff06fae4981921caec6a62393a6ebfce4b3e3f of
+# microservices-demo/microservices-demo. `complete-demo.yaml` (what
+# cluster/bootstrap.sh applies) contains NEITHER, so the live cluster has no
+# collector and the Sock Shop services export nothing. The `shipping`
+# deployment even carries a ZIPKIN env var pointing at
+# `zipkin.jaeger.svc.cluster.local`, which does not exist, with
+# `-Dspring.zipkin.enabled=false` in its JAVA_OPTS.
+#
+# Applying this overlay is a SEPARATE, EXPLICIT operator action:
+#
+#   kubectl apply -k deploy/observability
+#
+# It is NOT part of `make up` / `cluster/bootstrap.sh` and it is NOT applied
+# automatically. Nothing in the platform reads the trace backend unless
+# RCA_TRACE_ENDPOINT is set (see aiops/rca/trace_source.py).
+#
+# IMAGE PINNING
+# The upstream manifest uses the floating tag `jaegertracing/all-in-one`
+# (no version). This overlay pins it by digest, multi-arch (linux/amd64 and
+# linux/arm64 are both published for 1.65.0), matching the pinning policy
+# the rest of this repository follows.
+#
+# VERIFYING THE PIN (read-only, no cluster change):
+#   docker buildx imagetools inspect jaegertracing/all-in-one@sha256:12fa17a2...
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: jaeger
+  labels:
+    app.kubernetes.io/part-of: aiops-observability
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jaeger-deployment
+  namespace: jaeger
+  labels:
+    app: jaeger
+    jaeger-infra: jaeger-deployment
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: jaeger
+      jaeger-infra: jaeger-pod
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: jaeger
+        jaeger-infra: jaeger-pod
+    spec:
+      containers:
+      - name: jaeger
+        image: jaegertracing/all-in-one@sha256:12fa17a231abded2c3b5b715bd252a043678495c588cbe772173991fbdcdf7c8
+        env:
+        # Zipkin receiver: the Sock Shop services export Zipkin-format spans
+        - name: COLLECTOR_ZIPKIN_HOST_PORT
+          value: ":9411"
+        ports:
+        - containerPort: 5775
+          protocol: UDP
+        - containerPort: 6831
+          protocol: UDP
+        - containerPort: 6832
+          protocol: UDP
+        - containerPort: 16686
+          protocol: TCP
+        - containerPort: 9411
+          protocol: TCP
+        readinessProbe:
+          httpGet:
+            path: "/"
+            port: 16686
+          initialDelaySeconds: 5
+        resources:
+          requests:
+            cpu: 50m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: jaeger-query
+  namespace: jaeger
+  labels:
+    app: jaeger
+    jaeger-infra: jaeger-service
+spec:
+  ports:
+  - name: query-http
+    port: 80
+    protocol: TCP
+    targetPort: 16686
+  selector:
+    jaeger-infra: jaeger-pod
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: jaeger-collector
+  namespace: jaeger
+  labels:
+    app: jaeger
+    jaeger-infra: collector-service
+spec:
+  ports:
+  - name: jaeger-collector-tchannel
+    port: 14267
+    protocol: TCP
+    targetPort: 14267
+  - name: jaeger-collector-http
+    port: 14268
+    protocol: TCP
+    targetPort: 14268
+  - name: jaeger-collector-zipkin
+    port: 9411
+    protocol: TCP
+    targetPort: 9411
+  selector:
+    jaeger-infra: jaeger-pod
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  # The name the instrumented Sock Shop services point at
+  # (ZIPKIN=http://zipkin.jaeger.svc.cluster.local:9411/api/v1/spans).
+  name: zipkin
+  namespace: jaeger
+  labels:
+    app: jaeger
+    jaeger-infra: zipkin-service
+spec:
+  ports:
+  - name: jaeger-collector-zipkin
+    port: 9411
+    protocol: TCP
+    targetPort: 9411
+  clusterIP: None
+  selector:
+    jaeger-infra: jaeger-pod

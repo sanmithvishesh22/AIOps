@@ -1,21 +1,4 @@
 apiVersion: v1
-kind: Namespace
-metadata:
-  name: aiops
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: timescaledb
-  namespace: aiops
-type: Opaque
-stringData:
-  # demo creds — fine for a local kind testbed, not production
-  POSTGRES_USER: aiops
-  POSTGRES_PASSWORD: aiops
-  POSTGRES_DB: aiops
----
-apiVersion: v1
 kind: Service
 metadata:
   name: timescaledb
@@ -39,15 +22,25 @@ spec:
     metadata:
       labels: { app: timescaledb }
     spec:
+      automountServiceAccountToken: false
       containers:
         - name: timescaledb
-          image: timescale/timescaledb:2.17.2-pg16
-          envFrom:
-            - secretRef: { name: timescaledb }
+          image: timescale/timescaledb:2.17.2-pg16@sha256:4e459e217f00cbb09920c34d245501e63427e6767a495de57ce76823ff280f12
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef: { name: timescaledb, key: POSTGRES_USER }
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: timescaledb, key: POSTGRES_PASSWORD }
+            - name: POSTGRES_DB
+              valueFrom:
+                secretKeyRef: { name: timescaledb, key: POSTGRES_DB }
           ports:
             - containerPort: 5432
           readinessProbe:
-            exec: { command: ["pg_isready", "-U", "aiops"] }
+            exec:
+              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
             initialDelaySeconds: 10
             periodSeconds: 5
           volumeMounts:

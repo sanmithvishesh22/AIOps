@@ -1,0 +1,32 @@
+# Isolated validation cluster for this MacBook Pro M1 Pro (ARM64).
+#
+# DISPOSABLE. Never point this at the protected `kind-aiops` cluster: the
+# name here is distinct, the kubeconfig is a dedicated file, and the
+# bootstrap guards refuse anything outside the disposable allowlist.
+#
+# SHAPE: one control-plane + one worker (not the three-node verification
+# profile). Reason: this host has 16 GiB of physical RAM shared with a
+# Docker Desktop VM capped at 11.67 GiB, and the protected kind-aiops
+# cluster already occupies ~7.3 GiB of that VM. A single worker keeps the
+# validation cluster's steady state near 6.0 GiB instead of ~7.5 GiB.
+#
+# HOST PORTS: deliberately different from BOTH existing profiles --
+#   * protected kind-aiops uses 8080 / 3300 / 9090
+#   * the m2-verify profile uses 18080 / 13300 / 19090
+# This profile uses 18081 / 19091 so nothing can collide if both clusters
+# exist at the same time. Grafana is not mapped: it is optional for
+# acceptance (Prometheus is the platform's metrics source of truth) and is
+# disabled in the resource-safe profile to save ~0.6 GiB.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: aiops-validation-m1
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 30080   # platform dashboard read-API/UI -> http://localhost:18081
+        hostPort: 18081
+        protocol: TCP
+      - containerPort: 30090   # prometheus -> http://localhost:19091
+        hostPort: 19091
+        protocol: TCP
+  - role: worker

@@ -1,0 +1,14 @@
+# Resource-safe monitoring overlay: Prometheus only, no Grafana.
+#
+# Used by the MacBook M1 Pro validation profile (SKIP_GRAFANA=1).
+#
+# WHY: Grafana is a visualisation convenience (~0.6 GiB measured on the
+# reference host: grafana 405 MiB + sidecar dashboards 165 MiB). Prometheus is
+# NOT optional: it is the platform's metrics source of truth
+# (PROM_URL in aiops-config), and M2 acceptance verifies that the Sock Shop
+# is scraped. Grafana only adds a UI over the same data.
+#
+# This file is ADDITIVE to deploy/monitoring/kps-values.yaml; it never
+# replaces it, so the default profile is unchanged.
+grafana:
+  enabled: false

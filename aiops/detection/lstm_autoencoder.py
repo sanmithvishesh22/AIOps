@@ -237,16 +237,23 @@ def _selftest():
     print("lstm_autoencoder selftest OK")
 
 
-def main():
-    if "--selftest" in sys.argv:
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "--selftest" in argv:
         _selftest()
-        return
+        return 0
 
     rows = score_frame(sample_frame())
-    store.write(rows)
-
-    print(f"wrote {len(rows)} sequence inference rows")
+    if "--write-example" in argv:
+        store.write(rows)
+        print(f"LSTM example: wrote {len(rows)} sequence inference rows by explicit request")
+    else:
+        print(
+            f"LSTM example: produced {len(rows)} sequence inference rows; "
+            "no database write (pass --write-example to persist)"
+        )
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -1,0 +1,33 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: database-bootstrap
+  labels:
+    app.kubernetes.io/name: database-bootstrap
+spec:
+  schedule: "0 0 1 1 *"
+  suspend: true
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          containers:
+            - name: database-bootstrap
+              image: aiops:dev
+              imagePullPolicy: IfNotPresent
+              command: ["python", "-m", "aiops.db_bootstrap"]
+              envFrom:
+                - configMapRef: { name: aiops-config }
+              env:
+                - name: POSTGRES_USER
+                  valueFrom: { secretKeyRef: { name: timescaledb, key: POSTGRES_USER } }
+                - name: POSTGRES_PASSWORD
+                  valueFrom: { secretKeyRef: { name: timescaledb, key: POSTGRES_PASSWORD } }
+                - name: POSTGRES_DB
+                  valueFrom: { secretKeyRef: { name: timescaledb, key: POSTGRES_DB } }
+              resources:
+                requests: { cpu: 50m, memory: 128Mi }

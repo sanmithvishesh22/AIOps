@@ -51,6 +51,11 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="write Contract-A rows for the latest per-service timestamp",
     )
+    parser.add_argument(
+        "--from-db",
+        action="store_true",
+        help="read the ingestion window from TimescaleDB instead of Prometheus",
+    )
     return parser
 
 
@@ -63,11 +68,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     args = _parser().parse_args(argv)
-    from ..ingestion import fetch
-
     from .pipeline import fit_production_predictor, run_pipeline
 
-    frame = fetch()
+    if args.from_db:
+        from ..core import config as common_config
+        from ..forecasting.from_db import fetch_frame
+
+        frame = fetch_frame(common_config.WINDOW_MIN)
+    else:
+        from ..ingestion import fetch
+
+        frame = fetch()
     result = run_pipeline(
         frame,
         train_frac=args.train_frac,

@@ -6,8 +6,9 @@ Public surface:
     SeasonalNaive, TreeBaseline, Persistence   Contract-A baselines / fallback
     seasonality_gate, GateResult               D3-002.4 gate
     service_series, backtest_anchors, compare_models, assert_main_beats_baselines
-    run_forecast, ServiceForecast, ForecastRun
+    run_forecast, ServiceForecast, ForecastRun, ForecastWithQuality
     inference_rows, write_forecast             Contract-A writers
+    validate_forecast_freshness, FreshnessResult, FreshnessError  M3.3 freshness validation
 
 Offline check: ``python -m aiops.forecast --selftest``.
 """
@@ -30,11 +31,16 @@ from .pipeline import (
     N_BACKTEST_ANCHORS,
     ServiceForecast,
     ForecastRun,
+    ForecastWithQuality,
+    FreshnessResult,
+    FreshnessError,
     assert_main_beats_baselines,
     backtest_anchors,
     compare_models,
     run_forecast,
     service_series,
+    validate_forecast_freshness,
+    validate_forecast_freshness_for_run,
 )
 
 __all__ = [
@@ -48,6 +54,9 @@ __all__ = [
     "PERSISTENCE_MODEL",
     "ForecastResult",
     "ForecastRun",
+    "ForecastWithQuality",
+    "FreshnessResult",
+    "FreshnessError",
     "GateResult",
     "N_BACKTEST_ANCHORS",
     "Persistence",
@@ -63,4 +72,6 @@ __all__ = [
     "service_series",
     "seasonality_gate",
     "write_forecast",
+    "validate_forecast_freshness",
+    "validate_forecast_freshness_for_run",
 ]

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import json
 
 import numpy as np
 
@@ -21,7 +22,9 @@ def explain_score(feature_values, baseline_values):
     """
     Estimate feature contributions to an anomaly score.
 
-    This is an attribution, not causal proof.
+    This is a heuristic feature-deviation attribution, not SHAP, causal proof,
+    or model-derived feature importance. Raw deviations have mixed units, so a
+    numerically large feature can dominate the normalized weights.
     """
     contributions = {}
 
@@ -38,6 +41,7 @@ def build_attribution(
     feature_values,
     baseline_values,
     incident_id="inc-1",
+    ts=1000.0,
 ):
     contributions = explain_score(
         feature_values,
@@ -58,7 +62,7 @@ def build_attribution(
         }
 
     return {
-        "ts": 1000.0,
+        "ts": float(ts),
         "module": "explain",
         "service": service,
         "kind": "attribution",
@@ -106,10 +110,11 @@ def _selftest():
     print("attribution selftest OK")
 
 
-def main():
-    if "--selftest" in sys.argv:
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "--selftest" in argv:
         _selftest()
-        return
+        return 0
 
     row = build_attribution(
         service="orders",
@@ -131,9 +136,14 @@ def main():
         },
     )
 
-    store.write([row])
-    print("wrote attribution row")
+    if "--write-example" in argv:
+        store.write([row])
+        print("explainability example: wrote attribution row by explicit request")
+    else:
+        print("explainability example (no database write):")
+        print(json.dumps(row, sort_keys=True))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

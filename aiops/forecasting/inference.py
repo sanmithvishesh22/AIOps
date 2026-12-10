@@ -15,6 +15,7 @@ change, shared with predict — recorded, not implemented lane-locally).
 """
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from ..core import store
@@ -37,12 +38,15 @@ def _row(run: ForecastRun, service: str, kind: str, result, step: int) -> dict[s
     if result.fallback:
         meta["fallback"] = result.fallback  # documented degradation (TS-4)
     anchor_ts = float(run.per_service[service].anchor_ts)
+    value = float(result.values[step - 1])
+    if not math.isfinite(anchor_ts) or not math.isfinite(value):
+        raise ValueError("forecast persistence requires finite timestamps and values")
     return {
         "ts": anchor_ts + int(step) * int(run.cadence_s),
         "module": MODULE,
         "service": str(service),
         "kind": kind,
-        "value": float(result.values[step - 1]),
+        "value": value,
         "meta": meta,
     }
 
@@ -63,12 +67,14 @@ def inference_rows(run: ForecastRun) -> list[dict[str, Any]]:
 
 def write_forecast(run: ForecastRun) -> int:
     """Validate + write the Contract-A rows to TimescaleDB."""
+    if run.forecast_column != "p95_ms":
+        raise ValueError("forecast persistence is supported only for p95_ms")
     rows = inference_rows(run)
     if not rows:
         return 0
     # Validate before opening a connection: a malformed writer fails offline.
     store.normalize(rows)
-    return store.write(rows)
+    return store.write_idempotent(rows)
 
 
 __all__ = ["MODULE", "KINDS", "inference_rows", "write_forecast"]

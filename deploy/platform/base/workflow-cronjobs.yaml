@@ -1,0 +1,159 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: aiops-detect
+spec:
+  schedule: "0 0 1 1 *"
+  suspend: true
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          containers:
+            - name: detect
+              image: aiops:dev
+              imagePullPolicy: IfNotPresent
+              command: ["python", "-m", "aiops.detection", "--from-db"]
+              envFrom:
+                - configMapRef: { name: aiops-config }
+              env:
+                - name: POSTGRES_USER
+                  valueFrom: { secretKeyRef: { name: timescaledb, key: POSTGRES_USER } }
+                - name: POSTGRES_PASSWORD
+                  valueFrom: { secretKeyRef: { name: timescaledb, key: POSTGRES_PASSWORD } }
+                - name: POSTGRES_DB
+                  valueFrom: { secretKeyRef: { name: timescaledb, key: POSTGRES_DB } }
+              resources:
+                requests: { cpu: 100m, memory: 256Mi }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: aiops-rca
+spec:
+  schedule: "0 0 1 1 *"
+  suspend: true
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          containers:
+            - name: rca
+              image: aiops:dev
+              imagePullPolicy: IfNotPresent
+              command: ["python", "-m", "aiops.rca", "--from-db"]
+              envFrom:
+                - configMapRef: { name: aiops-config }
+              env:
+                - name: POSTGRES_USER
+                  valueFrom: { secretKeyRef: { name: timescaledb, key: POSTGRES_USER } }
+                - name: POSTGRES_PASSWORD
+                  valueFrom: { secretKeyRef: { name: timescaledb, key: POSTGRES_PASSWORD } }
+                - name: POSTGRES_DB
+                  valueFrom: { secretKeyRef: { name: timescaledb, key: POSTGRES_DB } }
+              resources:
+                requests: { cpu: 100m, memory: 256Mi }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: aiops-explainability
+spec:
+  schedule: "0 0 1 1 *"
+  suspend: true
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          containers:
+            - name: explainability
+              image: aiops:dev
+              imagePullPolicy: IfNotPresent
+              command: ["python", "-m", "aiops.explainability", "--from-db"]
+              envFrom:
+                - configMapRef: { name: aiops-config }
+              env:
+                - name: POSTGRES_USER
+                  valueFrom: { secretKeyRef: { name: timescaledb, key: POSTGRES_USER } }
+                - name: POSTGRES_PASSWORD
+                  valueFrom: { secretKeyRef: { name: timescaledb, key: POSTGRES_PASSWORD } }
+                - name: POSTGRES_DB
+                  valueFrom: { secretKeyRef: { name: timescaledb, key: POSTGRES_DB } }
+              resources:
+                requests: { cpu: 50m, memory: 128Mi }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: aiops-forecast
+spec:
+  schedule: "0 0 1 1 *"
+  suspend: true
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          containers:
+            - name: forecast
+              image: aiops:dev
+              imagePullPolicy: IfNotPresent
+              command: ["python", "-m", "aiops.forecasting", "--from-db"]
+              envFrom:
+                - configMapRef: { name: aiops-config }
+              env:
+                - name: POSTGRES_USER
+                  valueFrom: { secretKeyRef: { name: timescaledb, key: POSTGRES_USER } }
+                - name: POSTGRES_PASSWORD
+                  valueFrom: { secretKeyRef: { name: timescaledb, key: POSTGRES_PASSWORD } }
+                - name: POSTGRES_DB
+                  valueFrom: { secretKeyRef: { name: timescaledb, key: POSTGRES_DB } }
+              resources:
+                requests: { cpu: 100m, memory: 256Mi }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: aiops-predict
+spec:
+  schedule: "0 0 1 1 *"
+  suspend: true
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          containers:
+            - name: predict
+              image: aiops:dev
+              imagePullPolicy: IfNotPresent
+              command: ["python", "-m", "aiops.predict", "--from-db"]
+              envFrom:
+                - configMapRef: { name: aiops-config }
+              env:
+                - name: POSTGRES_USER
+                  valueFrom: { secretKeyRef: { name: timescaledb, key: POSTGRES_USER } }
+                - name: POSTGRES_PASSWORD
+                  valueFrom: { secretKeyRef: { name: timescaledb, key: POSTGRES_PASSWORD } }
+                - name: POSTGRES_DB
+                  valueFrom: { secretKeyRef: { name: timescaledb, key: POSTGRES_DB } }
+              resources:
+                requests: { cpu: 100m, memory: 256Mi }

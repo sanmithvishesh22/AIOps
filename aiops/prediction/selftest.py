@@ -480,17 +480,17 @@ def _test_inference(model: BreachPredictor, test: pd.DataFrame) -> None:
     assert inference_rows(model, sample.iloc[0:0]) == []
 
     captured: dict[str, object] = {}
-    original_write = store.write
+    original_write = store.write_idempotent
 
     def _capture(written):
         captured["rows"] = written
         return len(written)
 
-    store.write = _capture
+    store.write_idempotent = _capture
     try:
         count = write_inference(model, sample)
     finally:
-        store.write = original_write
+        store.write_idempotent = original_write
     assert count == 10 and captured["rows"] == rows, "write path must pass rows to store"
 
 

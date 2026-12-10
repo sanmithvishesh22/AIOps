@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { normalizeReadError } from './errors.js';
 
 const LOADING = Object.freeze({ status: 'loading', rows: null, error: null });
+const REFRESH_INTERVAL_MS = 15_000;
 
 // Loads one read-API resource and reports a four-state result:
 //
@@ -18,28 +19,28 @@ export function useResource(read, resource) {
 
   useEffect(() => {
     let cancelled = false;
-    setState(LOADING);
-    Promise.resolve()
-      .then(() => read(resource))
-      .then(
-        (rows) => {
-          if (cancelled) return;
-          if (!Array.isArray(rows)) {
-            setState({ status: 'error', rows: null, error: normalizeReadError({ code: 'malformed' }) });
-            return;
-          }
-          setState({ status: rows.length === 0 ? 'empty' : 'ready', rows, error: null });
-        },
-        (error) => {
-          if (cancelled) return;
-          setState({ status: 'error', rows: null, error: normalizeReadError(error) });
-        },
-      )
-      .catch(() => {
+    let timer;
+    const load = async () => {
+      try {
+        const rows = await read(resource);
         if (cancelled) return;
-        setState({ status: 'error', rows: null, error: normalizeReadError({ code: 'unknown' }) });
-      });
-    return () => { cancelled = true; };
+        if (!Array.isArray(rows)) {
+          setState({ status: 'error', rows: null, error: normalizeReadError({ code: 'malformed' }) });
+        } else {
+          setState({ status: rows.length === 0 ? 'empty' : 'ready', rows, error: null });
+        }
+      } catch (error) {
+        if (cancelled) return;
+        setState({ status: 'error', rows: null, error: normalizeReadError(error) });
+      }
+      if (!cancelled) timer = setTimeout(load, REFRESH_INTERVAL_MS);
+    };
+    setState(LOADING);
+    void load();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [read, resource]);
 
   return state;

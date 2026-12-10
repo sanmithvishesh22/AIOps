@@ -51,6 +51,9 @@ TIMEOUT = "10m"
 REQUIRED_SETS = (
     "chaosDaemon.runtime=containerd",
     "chaosDaemon.socketPath=/run/containerd/containerd.sock",
+    "controllerManager.image.tag=v2.8.7@sha256:b617afa786a654eb6ba3a947a40d9e20db2bae8f17ded71947d5744dceea2ae4",
+    "chaosDaemon.image.tag=v2.8.7@sha256:87d5d2091bc134b857dba1e391b4bd3148a670e05243fe75b2e944cda166a92e",
+    "dashboard.image.tag=v2.8.7@sha256:7dfce19003e4f72e9cd48b453312c515b17262f18c08cdf0f67cfcaa1e2ac2fa",
 )
 CANONICAL_BOOTSTRAP = (
     "#!/usr/bin/env bash\n"
@@ -64,8 +67,11 @@ CANONICAL_BOOTSTRAP = (
     "  --namespace chaos-mesh --create-namespace \\\n"
     "  --values cluster/chaos-mesh-values.yaml \\\n"
     "  --set chaosDaemon.runtime=containerd \\\n"
-    "  --set chaosDaemon.socketPath=/run/containerd/containerd.sock "
-    "--wait --timeout 10m\n"
+    "  --set chaosDaemon.socketPath=/run/containerd/containerd.sock \\\n"
+    "  --set controllerManager.image.tag=v2.8.7@sha256:b617afa786a654eb6ba3a947a40d9e20db2bae8f17ded71947d5744dceea2ae4 \\\n"
+    "  --set chaosDaemon.image.tag=v2.8.7@sha256:87d5d2091bc134b857dba1e391b4bd3148a670e05243fe75b2e944cda166a92e \\\n"
+    "  --set dashboard.image.tag=v2.8.7@sha256:7dfce19003e4f72e9cd48b453312c515b17262f18c08cdf0f67cfcaa1e2ac2fa \\\n"
+    "  --wait --timeout 10m\n"
 )
 CANONICAL_VALUES = (
     "clusterScoped: false\n"
@@ -210,8 +216,43 @@ def _logical_lines(text: str) -> list[str]:
     ]
 
 
-def _chaos_helm_lines(text: str) -> list[str]:
-    return [line for line in _logical_lines(text) if CHART in line]
+def _deployment_commands(text: str) -> list[str]:
+    """Normalize the guarded Helm wrapper for the existing strict command parser."""
+    return [
+        "helm " + line[len("helm_checked "):]
+        if line.startswith("helm_checked upgrade ") else line
+        for line in _logical_lines(text)
+    ]
+
+
+def check_helm_context_wrapper(text: str) -> list[str]:
+    """Require bootstrap Helm releases to use its explicit context guard."""
+    errors: list[str] = []
+    commands = _logical_lines(text)
+    calls = [line for line in commands if line.startswith("helm_checked upgrade ")]
+    if len(calls) != 2:
+        errors.append("bootstrap: both Helm releases must use helm_checked")
+    wrapper_match = re.search(
+        r"(?ms)^helm_checked\(\) \{\n(?P<body>.*?)^\}", text
+    )
+    wrapper_contract = (
+        'current_context="$(kubectl config current-context 2>/dev/null || true)"',
+        'if [[ "$current_context" != "$KUBE_CONTEXT" ]]; then',
+        'helm --kube-context "$KUBE_CONTEXT" "$@"',
+    )
+    if not wrapper_match or any(
+        part not in wrapper_match.group("body") for part in wrapper_contract
+    ):
+        errors.append(
+            "bootstrap: helm_checked must validate and pass the target context"
+        )
+    if any(line.startswith("helm upgrade ") for line in commands):
+        errors.append("bootstrap: direct Helm upgrades bypass helm_checked")
+    return errors
+
+
+def _chaos_helm_lines(commands: list[str]) -> list[str]:
+    return [line for line in commands if CHART in line]
 
 
 def _check_chaos_command(line: str) -> list[str]:
@@ -347,7 +388,7 @@ def _check_chaos_command(line: str) -> list[str]:
 
 def check_bootstrap(text: str) -> list[str]:
     errors: list[str] = []
-    logical = _logical_lines(text)
+    logical = _deployment_commands(text)
     upgrade_lines = [line for line in logical if line.startswith("helm upgrade ")]
     if len(upgrade_lines) != 2:
         errors.append(
@@ -360,7 +401,7 @@ def check_bootstrap(text: str) -> list[str]:
                 "bootstrap: helm upgrade must be a direct command, not wrapped"
             )
 
-    lines = _chaos_helm_lines(text)
+    lines = _chaos_helm_lines(logical)
     approved_line = None
     if not lines:
         errors.append(f"bootstrap: no 'helm upgrade --install' for {CHART}")
@@ -519,7 +560,7 @@ def positive_variants(bootstrap_text: str) -> list[tuple[str, str]]:
     """Safe equivalent Helm syntax that the strict guard must still accept."""
     combined_sets = (
         "  --set chaosDaemon.runtime=containerd \\\n"
-        "  --set chaosDaemon.socketPath=/run/containerd/containerd.sock "
+        "  --set chaosDaemon.socketPath=/run/containerd/containerd.sock \\\n"
     )
     return [
         (
@@ -572,7 +613,7 @@ def positive_variants(bootstrap_text: str) -> list[tuple[str, str]]:
                 bootstrap_text,
                 combined_sets,
                 "  --set chaosDaemon.runtime=containerd,"
-                "chaosDaemon.socketPath=/run/containerd/containerd.sock ",
+                "chaosDaemon.socketPath=/run/containerd/containerd.sock \\\n",
             ),
         ),
         (
@@ -1391,6 +1432,39 @@ def negative_cases(
     )
 
 
+def _helm_context_negative_cases(bootstrap_text: str) -> list[tuple[str, str]]:
+    match = re.search(r"(?ms)^helm_checked\(\) \{\n(?P<body>.*?)^\}", bootstrap_text)
+    if not match:
+        raise AssertionError("helm_checked function not found")
+
+    def mutate_wrapper(old: str, new: str) -> str:
+        body = match.group("body")
+        if body.count(old) != 1:
+            raise AssertionError(f"helm_checked mutation target drifted: {old!r}")
+        return (
+            bootstrap_text[:match.start("body")]
+            + body.replace(old, new, 1)
+            + bootstrap_text[match.end("body"):]
+        )
+
+    return [
+        (
+            "helm context comparison weakened",
+            mutate_wrapper(
+                'if [[ "$current_context" != "$KUBE_CONTEXT" ]]; then',
+                'if [[ "$current_context" == "$KUBE_CONTEXT" ]]; then',
+            ),
+        ),
+        (
+            "helm context argument removed",
+            mutate_wrapper(
+                'helm --kube-context "$KUBE_CONTEXT" "$@"',
+                'helm "$@"',
+            ),
+        ),
+    ]
+
+
 def main() -> int:
     root = Path(__file__).resolve().parents[1]
     bootstrap_path = root / BOOTSTRAP_FILE
@@ -1414,6 +1488,7 @@ def main() -> int:
     )
     errors = (
         namespace_errors
+        + check_helm_context_wrapper(bootstrap_text)
         + check_bootstrap(bootstrap_text)
         + check_values(values_text, sock_ns)
     )
@@ -1456,6 +1531,14 @@ def main() -> int:
             print(f"  NOT ACCEPTED: {name}: {'; '.join(caught)}")
         else:
             print(f"  accepted: {name}")
+
+    for name, mutated in _helm_context_negative_cases(bootstrap_text):
+        caught = check_helm_context_wrapper(mutated)
+        if any("helm_checked must validate" in error for error in caught):
+            print(f"  rejected: {name}")
+        else:
+            failures += 1
+            print(f"  NOT REJECTED: {name}: " + "; ".join(caught))
 
     for name, mutated_bootstrap, mutated_values, expected in negatives:
         caught = check_bootstrap(mutated_bootstrap) + check_values(

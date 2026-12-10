@@ -59,7 +59,14 @@ TARGET_URL = os.environ.get(
     "LOAD_TARGET_URL",
     f"http://front-end.{common.SOCK_NS}.svc.cluster.local:80/",
 )
-K6_IMAGE = os.environ.get("LOAD_K6_IMAGE", "grafana/k6:0.49.0")
+# The load harness image. Pinned by digest (multi-arch: linux/amd64 and
+# linux/arm64) to exactly grafana/k6 0.49.0 — the tag resolves to this same
+# image, so the pinned reference changes nothing about the workload, only
+# removes the tag's mutability. Override with LOAD_K6_IMAGE if needed.
+K6_IMAGE = os.environ.get(
+    "LOAD_K6_IMAGE",
+    "grafana/k6@sha256:8cd78f9d0de5f50bc8821cceecf356d5d9e839e6611c226a3fcf13c591080fbd",
+)
 SEED = int(os.environ.get("LOAD_SEED", "42"))
 MANIFEST_NAMESPACE = "aiops"   # jobs/cmaps live in the PLATFORM namespace, not sock-shop
 

@@ -1,9 +1,15 @@
 """CLI: ``python -m aiops.scaling [--selftest]``.
 
-Offline gate: ``--selftest`` (mock k8s). The live path pulls a Contract-C
-window, computes per-service desired replicas from the forecast ⚙️ capacity
-anchor (fail-closed when absent), applies them via apps/v1, and writes the
-``scaler/replicas_target`` rows (needs the cluster + TimescaleDB; `make up`).
+Offline gate: ``--selftest`` (mock k8s). Normal execution reports proposed
+targets; ``--apply`` is required to patch deployments. ``--write`` only persists
+the ``scaler/replicas_target`` rows. Cooldown state is process-local and does not
+protect separate CLI runs.
+
+M3.4: ``--use-lease`` turns on the Kubernetes Lease-backed cooldown store, so
+the cooldown and the recovery marker survive the process. It is OFF by default
+and is only meaningful with ``--apply``: without a Lease, two runs cannot
+coordinate and a crash leaves no marker. The Lease RBAC it needs lives in
+``deploy/platform/scaler-apply-rbac.yaml`` (opt-in, never applied by default).
 """
 from __future__ import annotations
 
@@ -33,6 +39,22 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="write replicas_target Contract-A rows (needs TimescaleDB)",
     )
+    parser.add_argument(
+        "--from-db",
+        action="store_true",
+        help="read the ingestion window from TimescaleDB instead of Prometheus",
+    )
+    parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="explicitly apply proposed targets (cooldowns reset between runs)",
+    )
+    parser.add_argument(
+        "--use-lease",
+        action="store_true",
+        help="M3.4: persist cooldown/recovery state in a Kubernetes Lease "
+             "(needs Lease RBAC; only meaningful together with --apply)",
+    )
     return parser
 
 
@@ -45,19 +67,42 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     args = _parser().parse_args(argv)
-    from ..ingestion import fetch
-
     from .controller import ScalerController
-    from .k8s import K8sScaleClient
+    from .k8s import K8sReadOnlyScaleClient, K8sScaleClient
 
-    frame = fetch()
+    if args.from_db:
+        from ..core import config as common_config
+        from ..forecasting.from_db import fetch_frame, latest_contiguous_frame
+
+        frame, history = latest_contiguous_frame(
+            fetch_frame(common_config.WINDOW_MIN), "rps"
+        )
+        for service, info in history.items():
+            if info["status"] != "ready":
+                print(
+                    f"db history: {service} status={info['status']} "
+                    f"selected={info['selected_rows']}",
+                    file=sys.stderr,
+                )
+        if frame.empty:
+            print(
+                "no finite RPS history in the selected database window",
+                file=sys.stderr,
+            )
+            return 2
+    else:
+        from ..ingestion import fetch
+
+        frame = fetch()
+
     controller = ScalerController(
-        K8sScaleClient(),
+        K8sScaleClient() if args.apply else K8sReadOnlyScaleClient(),
         anchor_rps=config.CAPACITY_RPS,
         anchor_provenance="env:SCALER_CAPACITY_RPS" if config.CAPACITY_RPS else None,
         services=tuple(s.strip() for s in args.services.split(",") if s.strip()),
+        use_lease=bool(args.use_lease),
     )
-    run = controller.run(frame)
+    run = controller.run(frame, apply=args.apply)
     for outcome in run.outcomes:
         line = (
             f"{outcome.service}: current={outcome.current} "

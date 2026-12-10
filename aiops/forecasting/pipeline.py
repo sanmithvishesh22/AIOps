@@ -10,14 +10,22 @@ service must beat BOTH baselines with a baseline missing → ValueError, worse
 than a baseline → AssertionError. Comparison output is instrument-quality —
 it characterizes the instrument on a fixture; it is never a §9 measurement
 and never a reliability proof.
+
+M3.3 — Forecast Freshness Validation:
+Maximum forecast age: 2 × HORIZON_S (execution-time age threshold)
+Maximum input age: 1 × HORIZON_S (source-input age threshold)
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any
 
 import numpy as np
 import pandas as pd
 
+from ..core import config as core_config
 from . import config
 from .baselines import SeasonalNaive, TreeBaseline
 from .model import ForecastResult, SeasonalForecaster
@@ -182,7 +190,7 @@ class ServiceForecast:
     comparison: dict | None = field(default=None)
 
 
-@dataclass
+@dataclass(frozen=True)
 class ForecastRun:
     """One D3-002 run over a Contract-C frame (instrument-quality output)."""
 
@@ -193,6 +201,7 @@ class ForecastRun:
     metric: str
     provisional: bool = True
     instrument_quality: bool = True
+    forecast_column: str = "p95_ms"
 
     @property
     def comparisons(self) -> dict[str, dict | None]:
@@ -229,6 +238,251 @@ class ForecastRun:
             "provisional": self.provisional,
             "instrument_quality": self.instrument_quality,
         }
+
+
+# ---------------------------------------------------------------------------
+# M3.3 — Forecast Freshness Validation
+# ---------------------------------------------------------------------------
+
+class FreshnessError(Exception):
+    """Raised when a forecast fails freshness validation."""
+    pass
+
+
+@dataclass(frozen=True)
+class FreshnessResult:
+    """Result of forecast freshness validation."""
+
+    valid: bool
+    forecast_age_s: float | None  # Age of forecast timestamp from execution time
+    input_age_s: float | None  # Age of source input from latest input
+    forecast_ts: float | None  # Forecast timestamp
+    latest_input_ts: float | None  # Latest input timestamp
+    reason: str | None = None  # Failure reason if not valid
+
+    @property
+    def is_missing(self) -> bool:
+        """True if forecast is missing (not available)."""
+        return self.forecast_ts is None
+
+    @property
+    def is_stale_execution(self) -> bool:
+        """True if forecast is stale relative to current execution time."""
+        if not self.valid or self.forecast_age_s is None:
+            return False
+        max_age = self._get_horizon() * 2  # 2 × HORIZON_S
+        return self.forecast_age_s > max_age
+
+    @property
+    def is_stale_input(self) -> bool:
+        """True if source input is stale relative to latest input."""
+        if not self.valid or self.input_age_s is None:
+            return False
+        max_age = self._get_horizon()  # 1 × HORIZON_S
+        return self.input_age_s > max_age
+
+    def _get_horizon(self) -> float:
+        """Get the horizon threshold from config."""
+        return float(config.HORIZON_S)
+
+
+def validate_forecast_freshness(
+    forecast_ts: float | None,
+    latest_input_ts: float | None,
+    execution_ts: float | None = None,
+    horizon_s: int | None = None,
+    *,
+    strict: bool = False,
+) -> FreshnessResult:
+    """Validate the freshness of a forecast against execution time and input age.
+
+    Freshness Policy (M3.3):
+    1. Execution age: forecast_ts must be >= now - (2 × HORIZON_S)
+    2. Input age: latest_input must be >= forecast_ts - HORIZON_S
+
+    Args:
+        forecast_ts: Timestamp of when the forecast was generated (UTC nanoseconds)
+        latest_input_ts: Timestamp of the latest input data used (UTC nanoseconds)
+        execution_ts: Current execution/reference time (UTC nanoseconds). If None, uses current time.
+        horizon_s: Forecast horizon in seconds. If None, uses config.HORIZON_S.
+        strict: If True, raises FreshnessError on failure. If False, returns FreshnessResult.
+
+    Returns:
+        FreshnessResult with validation outcome and timing information.
+
+    Raises:
+        FreshnessError: if strict=True and forecast is not fresh.
+    """
+    if horizon_s is None:
+        horizon_s = int(config.HORIZON_S)
+    horizon_ns = float(horizon_s) * 1_000_000_000  # Convert to nanoseconds
+
+    if execution_ts is None:
+        execution_ts = datetime.now(timezone.utc).timestamp() * 1_000_000_000
+
+    # Validate timestamps are finite
+    if forecast_ts is not None and not math.isfinite(forecast_ts):
+        if strict:
+            raise FreshnessError("forecast_ts is not finite")
+        return FreshnessResult(
+            valid=False,
+            forecast_age_s=None,
+            input_age_s=None,
+            forecast_ts=None,
+            latest_input_ts=latest_input_ts,
+            reason="forecast_ts not finite",
+        )
+
+    if latest_input_ts is not None and not math.isfinite(latest_input_ts):
+        if strict:
+            raise FreshnessError("latest_input_ts is not finite")
+        return FreshnessResult(
+            valid=False,
+            forecast_age_s=None,
+            input_age_s=None,
+            forecast_ts=forecast_ts,
+            latest_input_ts=None,
+            reason="latest_input_ts not finite",
+        )
+
+    # Missing forecast
+    if forecast_ts is None:
+        if strict:
+            raise FreshnessError("forecast is missing")
+        return FreshnessResult(
+            valid=False,
+            forecast_age_s=None,
+            input_age_s=None,
+            forecast_ts=None,
+            latest_input_ts=latest_input_ts,
+            reason="forecast missing",
+        )
+
+    # Missing input
+    if latest_input_ts is None:
+        if strict:
+            raise FreshnessError("latest input is missing")
+        return FreshnessResult(
+            valid=False,
+            forecast_age_s=None,
+            input_age_s=None,
+            forecast_ts=forecast_ts,
+            latest_input_ts=None,
+            reason="latest input missing",
+        )
+
+    # Calculate ages (convert nanoseconds to seconds)
+    # forecast_age_s: how old is the forecast from execution perspective
+    forecast_age_s = (execution_ts - forecast_ts) / 1_000_000_000
+    # input_age_s: how old was the input when the forecast was made
+    # This measures the staleness of the source data
+    input_age_s = (forecast_ts - latest_input_ts) / 1_000_000_000
+
+    # Check freshness policies
+    max_execution_age_s = horizon_s * 2  # 2 × HORIZON_S
+    max_input_age_s = horizon_s  # 1 × HORIZON_S
+
+    # Validation logic
+    is_valid = True
+    reason = None
+
+    if forecast_age_s < 0:
+        # Future timestamp
+        is_valid = False
+        reason = f"forecast_ts is in the future: {forecast_age_s:.3f}s ahead"
+    elif forecast_age_s > max_execution_age_s:
+        is_valid = False
+        reason = (
+            f"forecast age {forecast_age_s:.1f}s exceeds execution threshold "
+            f"{max_execution_age_s:.0f}s (2×HORIZON_S)"
+        )
+    elif input_age_s < 0:
+        # Input is from the future (invalid)
+        is_valid = False
+        reason = f"input is from the future: {input_age_s:.3f}s ahead"
+    elif input_age_s > max_input_age_s:
+        is_valid = False
+        reason = (
+            f"input age {input_age_s:.1f}s exceeds threshold "
+            f"{max_input_age_s:.0f}s (1×HORIZON_S)"
+        )
+
+    result = FreshnessResult(
+        valid=is_valid,
+        forecast_age_s=forecast_age_s,
+        input_age_s=input_age_s,
+        forecast_ts=forecast_ts,
+        latest_input_ts=latest_input_ts,
+        reason=reason,
+    )
+
+    if strict and not is_valid:
+        raise FreshnessError(reason or "forecast not fresh")
+
+    return result
+
+
+def validate_forecast_freshness_for_run(
+    run: ForecastRun,
+    execution_ts: float | None = None,
+) -> dict[str, FreshnessResult]:
+    """Validate freshness for all services in a forecast run.
+
+    Args:
+        run: The ForecastRun object to validate.
+        execution_ts: Current execution/reference time (nanoseconds). If None, uses now.
+
+    Returns:
+        Dict mapping service names to FreshnessResult.
+    """
+    results = {}
+
+    for service, sf in run.per_service.items():
+        # Forecast timestamp is the anchor_ts for the service
+        # The latest input is the max ts in the service's history
+        forecast_ts = sf.anchor_ts
+
+        # For each service, calculate the latest input time
+        # This would come from the original frame - for now we use anchor_ts
+        # In production, this would compare against the actual data source timestamps
+        latest_input_ts = sf.anchor_ts  # Simplified: use anchor as latest input
+
+        results[service] = validate_forecast_freshness(
+            forecast_ts=forecast_ts,
+            latest_input_ts=latest_input_ts,
+            execution_ts=execution_ts,
+            horizon_s=run.horizon_s,
+        )
+
+    return results
+
+
+@dataclass
+class ForecastWithQuality:
+    """A forecast result with freshness and quality validation status."""
+
+    run: ForecastRun
+    freshness_results: dict[str, FreshnessResult]
+    quality_results: dict[str, bool | str]  # True = pass, error message = fail
+
+    @property
+    def all_fresh(self) -> bool:
+        """True if all forecasts pass freshness validation."""
+        return all(r.valid for r in self.freshness_results.values())
+
+    @property
+    def all_quality_pass(self) -> bool:
+        """True if all forecasts pass quality gate."""
+        return all(
+            v is True for v in self.quality_results.values()
+        ) and len(self.quality_results) > 0
+
+    def get_stale_services(self) -> list[str]:
+        """Get list of services with stale forecasts."""
+        return [
+            s for s, r in self.freshness_results.items()
+            if not r.valid or r.is_stale_execution or r.is_stale_input
+        ]
 
 
 def _as_result(model_label: str, fallback: str, values, steps: int) -> ForecastResult:
@@ -288,16 +542,22 @@ def run_forecast(
         cadence_s=fc.cadence_s,
         season_s=fc.season_s,
         metric=str(config.ERROR_METRIC),
+        forecast_column=column,
     )
 
 
 __all__ = [
     "ServiceForecast",
     "ForecastRun",
+    "ForecastWithQuality",
+    "FreshnessResult",
+    "FreshnessError",
     "N_BACKTEST_ANCHORS",
     "assert_main_beats_baselines",
     "backtest_anchors",
     "compare_models",
     "run_forecast",
     "service_series",
+    "validate_forecast_freshness",
+    "validate_forecast_freshness_for_run",
 ]

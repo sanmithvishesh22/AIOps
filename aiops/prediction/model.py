@@ -202,6 +202,8 @@ class BreachPredictor:
         X = self._matrix(frame)
         proba = np.asarray(self.classifier.predict_proba(X), dtype=float)[:, 1]
         duration = np.asarray(self.regressor.predict(X), dtype=float)
+        if not np.isfinite(proba).all() or not np.isfinite(duration).all():
+            raise ValueError("predictor emitted non-finite probability or duration")
         proba = np.clip(proba, 0.0, 1.0)
         duration = np.clip(duration, 0.0, float(self.horizon_s))
         out["breach_prob"] = proba
