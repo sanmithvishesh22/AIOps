@@ -16,7 +16,7 @@ function DisabledControls() {
       <button type="button" className="button" disabled title={DISABLED_TITLE}>Execute</button>
       <span className="control-note">
         {DISABLED_NOTE} Live control is deferred to a future loopback-only control adapter
-        (design only — <code>aiops/dashboard/CONTROL_ADAPTER.md</code>).
+        (design only, not implemented).
       </span>
     </>
   );
@@ -39,9 +39,8 @@ export default function LiveRemediationQueue({ read }) {
         <p>
           This view sends reads only. The Express read-API exposes no write route, and this UI
           never sends approve, reject, or execute requests: live control integration is deferred
-          to a future loopback-only control adapter (design, not code — see{' '}
-          <code>aiops/dashboard/CONTROL_ADAPTER.md</code>) pending owner review. The live
-          controls below are disabled on purpose.
+          to a future loopback-only control adapter (design, not code) pending
+          owner review. The live controls below are disabled on purpose.
         </p>
       </div>
       <AsyncBody

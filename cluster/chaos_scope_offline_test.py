@@ -46,7 +46,7 @@ VALUES_FILE = "cluster/chaos-mesh-values.yaml"
 BOOTSTRAP_FILE = "cluster/bootstrap.sh"
 CONFIG_FILE = "aiops/core/config.py"
 MAKEFILE_FILE = "Makefile"
-CONTRACT_FILE = "docs/CONTRACTS.md"
+CONTRACT_FILE = "README.md"
 TIMEOUT = "10m"
 REQUIRED_SETS = (
     "chaosDaemon.runtime=containerd",
@@ -1408,7 +1408,7 @@ def _namespace_negative_cases(
             config_text,
             makefile_text,
             _replace_once(contract_text, contract_line, "| SOCK_NS | sock-shop |"),
-            "CONTRACTS.md",
+            "README.md",
         ),
         (
             "namespace: invalid namespace syntax",

@@ -18,11 +18,11 @@ def documents(path: Path):
 
 def test_sock_shop_source_is_immutable_and_documents_same_revision():
     bootstrap = (ROOT / "cluster/bootstrap.sh").read_text(encoding="utf-8")
-    docs = (ROOT / "docs/DEPLOYMENT.md").read_text(encoding="utf-8")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert f"SOCK_SHOP_REVISION={SOCK_SHOP_REVISION}" in bootstrap
     assert f"${{SOCK_SHOP_REVISION}}/deploy/kubernetes/complete-demo.yaml" in bootstrap
-    assert "microservices-demo/microservices-demo" in docs
-    assert SOCK_SHOP_REVISION in docs
+    assert "microservices-demo/microservices-demo" in readme
+    assert SOCK_SHOP_REVISION in readme
     assert "/master/" not in bootstrap
 
 

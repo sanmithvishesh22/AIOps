@@ -247,5 +247,5 @@ Testbed up. Reach it at:
 
 Next:  make load      # generate traffic
        make chaos     # list/apply chaos experiments
-       # create only the suspended CLI Jobs you intend to run; see deploy/platform/README.md
+       # create only the suspended CLI Jobs you intend to run; see README.md
 EOF

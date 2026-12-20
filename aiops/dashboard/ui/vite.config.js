@@ -2,9 +2,8 @@ import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 
 // The UI dev server and its proxy are loopback-only, mirroring the read-API's
-// deliberate localhost-only v1 posture (docs/CONTRACTS.md §E,
-// SECURITY_AND_ACCESS.md §0). `/api` is proxied to the Express read-API default
-// bind (aiops/dashboard/src/config.js: 127.0.0.1:8081) so live mode needs no CORS
+// deliberate localhost-only v1 posture (see README.md "Key configuration").
+// `/api` is proxied to the Express read-API default bind (aiops/dashboard/src/config.js: 127.0.0.1:8081) so live mode needs no CORS
 // change on the API and no origin configuration in the app.
 const API_TARGET = 'http://127.0.0.1:8081';
 

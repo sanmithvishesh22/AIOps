@@ -3,7 +3,8 @@
 # Verified against the released chart chaos-mesh/chaos-mesh 2.8.7
 # (https://charts.chaos-mesh.org/chaos-mesh-2.8.7.tgz, sha256
 # c963e0f4ed2e30c1c7e236477f1c31fcf988b171991801bbe392546948436d38).
-# See cluster/README.md for the evidence and the remaining security gaps.
+# See the root README.md ("Chaos Mesh namespace guard (SEC-001)") for the
+# evidence and the remaining security gaps.
 #
 # Keep this file versioned and re-check it on every chart upgrade. The offline
 # guard (cluster/chaos_scope_offline_test.py, `make security-test`) enforces this

@@ -3,7 +3,7 @@
 // The Contract-E read-API application: exactly six GET routes, nothing else.
 // This module registers no write-capable route and no middleware that touches
 // request or response bodies — the whole surface is the read side of Contract E
-// (docs/CONTRACTS.md §E), deliberately unauthenticated and localhost-only for v1.
+// (see README.md "Key configuration"), deliberately unauthenticated and localhost-only for v1.
 //
 // Errors are sanitized here too: a failure answers a constant JSON body
 // ({"error": ...}) and logs a fixed line naming the failure class only. No

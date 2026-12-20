@@ -1,6 +1,6 @@
 """Contract-A rows for the forecast module (D3-002).
 
-Frozen vocabulary (docs/CONTRACTS.md §A):
+Frozen vocabulary (see README.md "Key configuration" and "Stack decisions"):
 
 * ``forecast/forecast_p95``        — main model, predicted p95 ms
 * ``forecast/forecast_p95_snaive`` — seasonal-naive baseline

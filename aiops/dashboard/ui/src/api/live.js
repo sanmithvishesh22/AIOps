@@ -3,8 +3,7 @@
 //
 // There is deliberately no write path in this module: nothing here can approve,
 // reject, or execute anything, in any mode. Live remediation control is deferred
-// to a future loopback-only control adapter (aiops/dashboard/CONTROL_ADAPTER.md,
-// design only).
+// to a future loopback-only control adapter (design only, not implemented).
 import { readError } from './errors.js';
 
 export const API_BASE = '/api';

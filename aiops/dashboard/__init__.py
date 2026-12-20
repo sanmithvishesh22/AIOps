@@ -11,11 +11,9 @@ Two pieces, one directory:
 - `src/*.js` + `package.json` — the Express read-API (Contract E). It holds the
   six GET routes and nothing else; it never sees a DSN and never builds SQL.
 
-Contract E (docs/CONTRACTS.md §E) pins the six routes:
+Contract E (see README.md "Key configuration") pins the six routes:
 `GET /api/{anomalies,rca,predictions,forecasts,remediations,experiments}`, each a
-documented JSON array, read-only, localhost-only, no auth. See README.md for the
-endpoint-to-source mapping, response shapes, error behavior, and the exact local
-startup URL.
+documented JSON array, read-only, localhost-only, no auth.
 
 Offline check: `python -m aiops.dashboard --selftest` (stdlib only — mocked
 psycopg2, no DB, no cluster). The Node side has its own offline suite:

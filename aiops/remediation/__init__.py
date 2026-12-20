@@ -21,8 +21,8 @@ Guardrails (do not weaken):
     no delete or rewrite path (experiment/schema.sql enforces this in the DB too).
 
 Contract F — evidence bundle, smallest pinned shape (proposed clarification,
-also written up in aiops/remediate/README.md): the raw Contract-A inference rows
-that justify the action, one per slot —
+also written up in the root README.md "Remediation workflow" section): the raw
+Contract-A inference rows that justify the action, one per slot —
 
     {"service": <target>, "as_of": <newest row ts>,
      "anomaly": <detect row>, "rca": <rca row>, "prediction": <predict row>,
