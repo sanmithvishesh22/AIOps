@@ -12,22 +12,45 @@ permissions:
 
 jobs:
   selftest:
-    name: make selftest
+    name: selftest (python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.11 is canonical (Docker images, requirements pins); 3.12 is a
+        # secondary compatibility check.
+        python-version: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python-version }}
           cache: pip
-          cache-dependency-path: requirements.txt
-      - name: Install base dependencies
-        run: python -m pip install -r requirements.txt
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt -r requirements-dev.txt
+      # Includes every module --selftest plus the SEC-001 Chaos Mesh guard.
       - name: Run offline selftests (static schema lint only; no PostgreSQL runtime validation)
         run: make selftest
-      - name: SEC-001 Chaos Mesh namespace security guard
-        run: make security-test
+      - name: Run pytest suite
+        run: python -m pytest -q
+      - name: Install kind and kubectl (for offline preflight)
+        uses: helm/kind-action@v1
+      - name: Install helm
+        uses: azure/setup-helm@v4
+      # Deterministic render gate for every kustomize overlay.
+      - name: Render Kubernetes overlays
+        run: |
+          for d in deploy/platform/overlays/local deploy/timescaledb deploy/monitoring deploy/observability; do
+            echo "== kustomize $d =="
+            kubectl kustomize "$d" > /dev/null
+          done
+      # Broader offline checks: pinned digests, RBAC posture, frozen contracts.
+      - name: Offline deployment preflight
+        run: bash cluster/preflight.sh
       - name: Setup Node.js 22.22.2
         uses: actions/setup-node@v4
         with:
@@ -43,4 +66,7 @@ jobs:
         working-directory: aiops/dashboard/ui
       - name: Run React UI tests
         run: npm test
+        working-directory: aiops/dashboard/ui
+      - name: Build React UI
+        run: npm run build
         working-directory: aiops/dashboard/ui
