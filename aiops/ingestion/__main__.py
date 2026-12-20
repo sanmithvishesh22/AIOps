@@ -15,6 +15,9 @@ from . import _selftest, fetch
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if "--help" in argv or "-h" in argv:
+        print(__doc__.strip())
+        return 0
     if "--selftest" in argv:
         _selftest()
         return 0

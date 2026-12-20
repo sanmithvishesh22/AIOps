@@ -40,7 +40,7 @@ def test_python_requirements_are_exact_pins():
     pinned_names = {line.split("==", 1)[0].lower().replace("_", "-") for line in entries}
     assert pinned_names >= {
         "numpy", "pandas", "scikit-learn", "requests", "psycopg2-binary",
-        "kubernetes", "pyyaml", "torch", "shap", "aiohappyeyeballs",
+        "kubernetes", "pyyaml", "torch", "aiohappyeyeballs",
         "aiohttp", "aiohttp-retry", "aiosignal", "annotated-types", "attrs",
         "certifi", "charset-normalizer", "cloudpickle", "durationpy", "filelock",
         "frozenlist", "fsspec", "idna", "jinja2", "joblib", "llvmlite",

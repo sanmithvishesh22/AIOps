@@ -12,7 +12,6 @@ kubernetes==37.0.1
 PyYAML==6.0.3
 torch==2.15.0+cpu ; sys_platform == "linux"
 torch==2.15.0 ; sys_platform == "darwin"
-shap==0.50.0
 
 # Transitive dependencies, pinned to the versions used by the checked-in runtime.
 aiohappyeyeballs==2.7.1
