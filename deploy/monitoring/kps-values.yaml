@@ -20,7 +20,10 @@ grafana:
   service:
     type: NodePort
     nodePort: 30300
-  # default login: admin / prom-operator
+  # LOCAL TESTBED ONLY: the chart-default admin login is used unchanged (no
+  # adminPassword override is provisioned by bootstrap). Do not expose this
+  # NodePort beyond a disposable local kind cluster; per-install admin-secret
+  # provisioning is tracked as P5 work (deployment hardening).
   image:
     sha: "540b8afb775bf34aefce417e4329039daa5d44b6f2fbda6881397b1b247ca7df"
   sidecar:

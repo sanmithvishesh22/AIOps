@@ -33,8 +33,13 @@ SLO_ERROR_RATE = common.SLO_ERROR_RATE
 SLO_WINDOW_S = common.SLO_WINDOW_S
 HORIZON_S = common.HORIZON_S
 
-# Database credentials for results persistence (Contract D)
-TIMESCALE_DSN = common.TIMESCALE_DSN
+# Database credentials for results persistence (Contract D). Lazy passthrough
+# of the shared config value (PEP 562): snapshotting at import would force DSN
+# resolution (and its fail-closed error) on hosts that only import this module.
+def __getattr__(name):
+    if name == "TIMESCALE_DSN":
+        return common.TIMESCALE_DSN
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # Cooldown buffer after a run settles (seconds)
 INTER_RUN_COOLDOWN_S = int(os.environ.get("RUNNER_INTER_RUN_COOLDOWN_S", "30"))

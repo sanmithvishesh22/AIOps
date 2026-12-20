@@ -24,7 +24,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=config.MASTER_SEED, help="Master RNG seed")
     parser.add_argument("--regimes", nargs="*", default=list(config.REGIMES), help="Regimes to include")
     parser.add_argument("--faults", nargs="*", default=list(config.FAULT_CLASSES), help="Faults to include")
-    parser.add_argument("--dsn", default=config.TIMESCALE_DSN, help="TimescaleDB DSN")
+    parser.add_argument("--dsn", default=None, help="TimescaleDB DSN (default: TIMESCALE_DSN / POSTGRES_* env, fail-closed)")
     parser.add_argument("--verbose", "-v", action="store_true", help="Verbose logging")
     args = parser.parse_args()
 
@@ -35,6 +35,11 @@ def main() -> None:
         selftest()
         return
 
+    try:
+        args.dsn = args.dsn or config.TIMESCALE_DSN
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)
     store = PostgresResultsStore(args.dsn)
 
     if args.status:

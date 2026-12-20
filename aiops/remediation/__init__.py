@@ -46,7 +46,7 @@ import time
 
 from .errors import InvalidInput, RemediateError, StateError  # noqa: F401  (re-export)
 from .audit import InMemoryAudit, PgAudit  # noqa: F401  (re-export)
-from .k8s import FakeK8s, RealK8s  # noqa: F401  (re-export)
+from .k8s import MAX_REPLICAS, FakeK8s, RealK8s  # noqa: F401  (re-export)
 
 # v1 executes exactly these; the schema's wider vocabulary ('rollout',
 # 'traffic_shift') fails loudly at propose() time until it is implemented.
@@ -142,10 +142,15 @@ def _validate_params(action_type: str, params) -> dict:
         raise InvalidInput("params must be a dict")
     if action_type == "scale":
         if set(params) != {"replicas"}:
-            raise InvalidInput("scale params must be exactly {'replicas': <int >= 0>}")
+            raise InvalidInput(
+                f"scale params must be exactly {{'replicas': <int in [0, {MAX_REPLICAS}]>}}")
         replicas = params["replicas"]
-        if isinstance(replicas, bool) or not isinstance(replicas, int) or replicas < 0:
-            raise InvalidInput("scale params['replicas'] must be an int >= 0")
+        if isinstance(replicas, bool) or not isinstance(replicas, int) \
+                or replicas < 0 or replicas > MAX_REPLICAS:
+            raise InvalidInput(
+                f"scale params['replicas'] must be an int in [0, {MAX_REPLICAS}] "
+                "(§9 Decision 4 hard cap, enforced server-side — never trusted "
+                "from any input)")
         return {"replicas": replicas}
     if params:
         raise InvalidInput(f"{action_type} takes no params in v1, got {sorted(params)}")
@@ -317,6 +322,8 @@ def _selftest():
     bad_calls = (
         lambda: propose(guard_store, "orders", "rollout", {}, rows=_fixture_rows()),
         lambda: propose(guard_store, "orders", "scale", {"replicas": -1}, rows=_fixture_rows()),
+        lambda: propose(guard_store, "orders", "scale", {"replicas": MAX_REPLICAS + 1}, rows=_fixture_rows()),
+        lambda: propose(guard_store, "orders", "scale", {"replicas": 100000}, rows=_fixture_rows()),
         lambda: propose(guard_store, "orders", "scale", {"replicas": True}, rows=_fixture_rows()),
         lambda: propose(guard_store, "orders", "scale", {"replicas": 3, "extra": 1}, rows=_fixture_rows()),
         lambda: propose(guard_store, "orders", "scale", {"replicas": 3}),

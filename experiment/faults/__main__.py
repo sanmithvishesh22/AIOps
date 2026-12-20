@@ -54,6 +54,32 @@ def run_selftest() -> None:
     except NamespaceRefusal:
         pass
 
+    # 3b. assert_fault rejects a manifest with NO namespace (would land in the
+    # applier's ambient namespace)
+    no_ns = dict(m)
+    meta_no_ns = dict(m["metadata"])
+    del meta_no_ns["namespace"]
+    no_ns["metadata"] = meta_no_ns
+    try:
+        assert_fault(no_ns)
+        raise AssertionError("assert_fault without namespace must raise NamespaceRefusal")
+    except NamespaceRefusal:
+        pass
+
+    # 3c. env override cannot widen scope: even if SOCK_NS is (mis)configured
+    # to another namespace, the guard still refuses (P0-2 regression probe)
+    from aiops.core import config as _common
+    _saved = _common.SOCK_NS
+    try:
+        _common.SOCK_NS = "kube-system"
+        try:
+            assert_target_namespace()
+            raise AssertionError("SOCK_NS=kube-system must still be refused")
+        except NamespaceRefusal:
+            pass
+    finally:
+        _common.SOCK_NS = _saved
+
     # 4. Unknown fault class rejected
     for bad_fault in ("unknown", "disk_wipe", "cpu-stress"):
         try:

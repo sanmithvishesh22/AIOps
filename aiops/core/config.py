@@ -16,13 +16,22 @@ def _timescale_dsn(environ):
             f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}"
             f"@timescaledb.aiops:5432/{quote(database, safe='')}"
         )
-    return "postgresql://aiops:aiops@timescaledb.aiops:5432/aiops"
+    raise ValueError(
+        "TimescaleDB DSN is not configured: set TIMESCALE_DSN, or set all of "
+        "POSTGRES_USER, POSTGRES_PASSWORD and POSTGRES_DB (fail-closed: there "
+        "is no built-in credential fallback)"
+    )
 
 # Prometheus (raw metrics source of truth)
 PROM_URL = os.environ.get("PROM_URL", "http://monitoring-kube-prometheus-prometheus.monitoring:9090")
 
-# TimescaleDB (inference results)
-TIMESCALE_DSN = _timescale_dsn(os.environ)
+# TimescaleDB (inference results). Resolved lazily (PEP 562) so that merely
+# importing this module on a host without DB env (offline selftests, CI) does
+# not fail — the ValueError above fires at first actual use (connect time).
+def __getattr__(name):
+    if name == "TIMESCALE_DSN":
+        return _timescale_dsn(os.environ)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # Services under test and the metric window defaults
 SOCK_NS = os.environ.get("SOCK_NS", "sock-shop")

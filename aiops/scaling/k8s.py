@@ -45,10 +45,20 @@ def server_clamp(replicas: int) -> int:
 
 
 class K8sReadOnlyScaleClient(ScaleClient):
-    """Live Kubernetes reader used for dry-run replica recommendations."""
+    """Live Kubernetes reader used for dry-run replica recommendations.
 
-    def __init__(self, namespace: str | None = None) -> None:
+    ``kubeconfig_file``/``kube_context`` pin the client to an explicitly
+    validated kubeconfig/context (experiment lane, P0 amendment) instead of
+    ambient resolution (KUBECONFIG env, else ~/.kube/config). ``None`` keeps
+    standard resolution (in-cluster pods and default local runs).
+    """
+
+    def __init__(self, namespace: str | None = None,
+                 kubeconfig_file: str | None = None,
+                 kube_context: str | None = None) -> None:
         self.namespace = namespace or common_namespace()
+        self.kubeconfig_file = kubeconfig_file
+        self.kube_context = kube_context
 
     def _api(self):
         try:
@@ -62,7 +72,8 @@ class K8sReadOnlyScaleClient(ScaleClient):
         try:
             kube_config.load_incluster_config()
         except Exception:
-            kube_config.load_kube_config()   # local dev against the kind context
+            kube_config.load_kube_config(
+                config_file=self.kubeconfig_file, context=self.kube_context)
         return client.AppsV1Api()
 
     def current_replicas(self, service: str) -> int:

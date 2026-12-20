@@ -396,9 +396,15 @@ def _canned_psycopg2(canned, statements, fail=None):
 
 def _with_fake_driver(fake, fn):
     """Install the fake driver for the duration of fn(), then restore whatever was
-    importable before (a real psycopg2 may well be installed)."""
+    importable before (a real psycopg2 may well be installed). Also installs a
+    fake DSN env value: config resolution is fail-closed (no built-in
+    fallback), and the fake driver ignores the DSN string entirely."""
+    import os
+
     saved = sys.modules.get("psycopg2")
+    saved_dsn = os.environ.get("TIMESCALE_DSN")
     sys.modules["psycopg2"] = fake
+    os.environ["TIMESCALE_DSN"] = "postgresql://fake:fake@localhost/fake"
     try:
         return fn()
     finally:
@@ -406,6 +412,10 @@ def _with_fake_driver(fake, fn):
             sys.modules["psycopg2"] = saved
         else:
             sys.modules.pop("psycopg2", None)
+        if saved_dsn is None:
+            os.environ.pop("TIMESCALE_DSN", None)
+        else:
+            os.environ["TIMESCALE_DSN"] = saved_dsn
 
 
 class _FakeStream:

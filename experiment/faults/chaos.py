@@ -26,7 +26,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import config
-from .guard import NamespaceRefusal, assert_target_namespace
+from .guard import RATIFIED_NAMESPACE, NamespaceRefusal, assert_target_namespace
 
 
 class UnknownFault(ValueError):
@@ -141,7 +141,7 @@ def build_fault(
     Building requires the namespace guard to pass first (D3-006.1).
     """
     key = fault_class_or_raise(fault_class)
-    assert_target_namespace(config.SOCK_NS)      # guard BEFORE building (D3-006.1)
+    assert_target_namespace()                    # guard BEFORE building (D3-006.1)
     if not service or not str(service).strip():
         raise ValueError(f"build_fault({key}): a target service is required")
     duration = int(config.FAULT_DURATION_S if duration_s is None else duration_s)
@@ -200,15 +200,16 @@ def assert_fault(manifest: dict) -> None:
             f"{labels[config.LABEL_CONTROL]!r} != {expected_tag!r}"
         )
     ns = meta.get("namespace")
-    if ns is not None and ns != config.SOCK_NS:
+    if ns != RATIFIED_NAMESPACE:
         raise NamespaceRefusal(
-            f"chaos resource namespace {ns!r} != SOCK_NS — refuse (PS-3)"
+            f"chaos resource namespace {ns!r} != ratified "
+            f"{RATIFIED_NAMESPACE!r} (missing counts as violation) — refuse (PS-3)"
         )
     spec = manifest.get("spec") or {}
     sel_ns = ((spec.get("selector") or {}).get("namespaces") or [])
-    if sel_ns != [config.SOCK_NS]:
+    if sel_ns != [RATIFIED_NAMESPACE]:
         raise NamespaceRefusal(
-            f"chaos spec.selector.namespaces {sel_ns!r} != [\"{config.SOCK_NS}\"] "
+            f"chaos spec.selector.namespaces {sel_ns!r} != [{RATIFIED_NAMESPACE!r}] "
             "— hard scope violation"
         )
 

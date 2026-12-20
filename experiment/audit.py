@@ -344,13 +344,21 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="QA-003 Experiment Validity Audit")
     parser.add_argument("--selftest", action="store_true", help="Run offline selftest + red tests")
     parser.add_argument("--audit-db", action="store_true", help="Audit live records in TimescaleDB")
-    parser.add_argument("--dsn", default="postgresql://aiops:aiops@localhost:5432/aiops", help="TimescaleDB DSN")
+    parser.add_argument("--dsn", default=None, help="TimescaleDB DSN (default: TIMESCALE_DSN / POSTGRES_* env, fail-closed)")
     parser.add_argument("--full-matrix", action="store_true", help="Enforce full matrix >=20 reps per cell")
     args = parser.parse_args()
 
     if args.audit_db:
         import psycopg2
-        conn = psycopg2.connect(args.dsn)
+
+        from aiops.core import config as _common
+
+        try:
+            _dsn = args.dsn or _common.TIMESCALE_DSN
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            sys.exit(1)
+        conn = psycopg2.connect(_dsn)
         try:
             res = audit_live_experiment_db(conn, check_full_matrix=args.full_matrix)
             print("QA-003 Live Experiment Audit Status:", res["status"])

@@ -106,13 +106,15 @@ def run_sensitivity(dsn: str, resamples: int = BOOTSTRAP_RESAMPLES, seed: int = 
 
 def main():
     parser = argparse.ArgumentParser(description="Paired sensitivity analysis excluding pair 19")
-    parser.add_argument("--dsn", default="postgresql://aiops:aiops@localhost:5432/aiops", help="TimescaleDB DSN")
+    parser.add_argument("--dsn", default=None, help="TimescaleDB DSN (default: TIMESCALE_DSN / POSTGRES_* env, fail-closed)")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="Master RNG seed")
     parser.add_argument("--resamples", type=int, default=BOOTSTRAP_RESAMPLES, help="Number of bootstrap resamples")
     args = parser.parse_args()
 
     try:
-        sys.exit(run_sensitivity(dsn=args.dsn, resamples=args.resamples, seed=args.seed))
+        from aiops.core import config as _common
+
+        sys.exit(run_sensitivity(dsn=args.dsn or _common.TIMESCALE_DSN, resamples=args.resamples, seed=args.seed))
     except Exception as e:
         print(f"Error executing sensitivity analysis: {e}", file=sys.stderr)
         sys.exit(1)

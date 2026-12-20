@@ -21,7 +21,14 @@ import yaml
 from aiops.core import config as common
 from aiops.scaling.controller import ScalerController
 from aiops.scaling.k8s import K8sScaleClient
+from experiment.cluster_guard import (
+    assert_disposable_cluster_context,
+    kubectl_flags,
+    validated_context,
+    validated_kubeconfig,
+)
 from experiment.faults.chaos import build_fault
+from experiment.faults.guard import assert_target_namespace
 from experiment.load.job import build_job
 from experiment.load.k6script import render_configmap
 from experiment.load.regimes import build_profile
@@ -57,6 +64,9 @@ class LiveTrialExecutor:
         namespace: str = common.SOCK_NS,
         platform_ns: str = "aiops",
     ) -> None:
+        # Namespace hard scope (P0-2): refuse construction for any target
+        # other than the ratified workload namespace, before any client use.
+        assert_target_namespace(namespace)
         self.prom_url = prom_url
         self.namespace = namespace
         self.platform_ns = platform_ns
@@ -72,7 +82,7 @@ class LiveTrialExecutor:
 
         # Delete any leftover HPAs
         subprocess.run(
-            ["kubectl", "delete", "-f", HPA_MANIFEST, "--ignore-not-found=true"],
+            ["kubectl", *kubectl_flags(), "delete", "-f", HPA_MANIFEST, "--ignore-not-found=true"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -80,14 +90,14 @@ class LiveTrialExecutor:
         # Delete any leftover Chaos Mesh resources in sock-shop
         for kind in ("stresschaos", "podchaos", "networkchaos", "httpchaos"):
             subprocess.run(
-                ["kubectl", "delete", kind, "--all", "-n", self.namespace, "--ignore-not-found=true"],
+                ["kubectl", *kubectl_flags(), "delete", kind, "--all", "-n", self.namespace, "--ignore-not-found=true"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
 
         # Delete any leftover loadgen Jobs in aiops
         subprocess.run(
-            ["kubectl", "delete", "jobs", "-l", "app.kubernetes.io/name=k6-loadgen", "-n", self.platform_ns, "--ignore-not-found=true"],
+            ["kubectl", *kubectl_flags(), "delete", "jobs", "-l", "app.kubernetes.io/name=k6-loadgen", "-n", self.platform_ns, "--ignore-not-found=true"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -144,6 +154,17 @@ class LiveTrialExecutor:
 
     def execute(self, spec: TrialSpec) -> list[TelemetryPoint]:
         """Execute one trial end-to-end and return telemetry points."""
+        # Cluster-context hard guard (P0-1): refuse unless the ambient
+        # kubeconfig/context is a disposable verification cluster. Runs
+        # before the first mutating call (_reset_workload scale/delete).
+        assert_disposable_cluster_context()
+        # P0 amendment: pin the Python k8s client to the validated
+        # kubeconfig/context explicitly (never ambient resolution).
+        self.scale_client = K8sScaleClient(
+            namespace=self.namespace,
+            kubeconfig_file=validated_kubeconfig(),
+            kube_context=validated_context(),
+        )
         logger.info("Executing trial: pair=%s policy=%s regime=%s fault=%s seed=%d duration=%ds",
                     spec.pair_id, spec.policy, spec.workload_regime, spec.fault_class, spec.seed, spec.duration_s)
 
@@ -160,7 +181,7 @@ class LiveTrialExecutor:
             # 1. Apply Policy
             if spec.policy == "hpa_tuned":
                 logger.info("[%s] Applying tuned HPA manifest", spec.pair_id)
-                res = subprocess.run(["kubectl", "apply", "-f", HPA_MANIFEST], capture_output=True, text=True)
+                res = subprocess.run(["kubectl", *kubectl_flags(), "apply", "-f", HPA_MANIFEST], capture_output=True, text=True)
                 if res.returncode != 0:
                     raise RuntimeError(f"Failed to apply HPA: {res.stderr}")
             elif spec.policy == "forecast_hybrid":
@@ -183,12 +204,12 @@ class LiveTrialExecutor:
             job_name = job_manifest["metadata"]["name"]
 
             # Apply ConfigMap
-            res = subprocess.run(["kubectl", "apply", "-f", "-"], input=yaml.dump(cmap_manifest), text=True, capture_output=True)
+            res = subprocess.run(["kubectl", *kubectl_flags(), "apply", "-f", "-"], input=yaml.dump(cmap_manifest), text=True, capture_output=True)
             if res.returncode != 0:
                 raise RuntimeError(f"Failed to apply k6 ConfigMap: {res.stderr}")
 
             # Apply Job
-            res = subprocess.run(["kubectl", "apply", "-f", "-"], input=yaml.dump(job_manifest), text=True, capture_output=True)
+            res = subprocess.run(["kubectl", *kubectl_flags(), "apply", "-f", "-"], input=yaml.dump(job_manifest), text=True, capture_output=True)
             if res.returncode != 0:
                 raise RuntimeError(f"Failed to apply k6 Job: {res.stderr}")
 
@@ -200,7 +221,7 @@ class LiveTrialExecutor:
             for _ in range(30):
                 time.sleep(1)
                 chk = subprocess.run(
-                    ["kubectl", "get", "pods", "-l", f"job-name={job_name}", "-n", self.platform_ns, "-o", "jsonpath={.items[*].status.phase}"],
+                    ["kubectl", *kubectl_flags(), "get", "pods", "-l", f"job-name={job_name}", "-n", self.platform_ns, "-o", "jsonpath={.items[*].status.phase}"],
                     capture_output=True, text=True
                 )
                 if "Running" in chk.stdout:
@@ -236,7 +257,7 @@ class LiveTrialExecutor:
                         run_id=spec.pair_id,
                     )
                     f_res = subprocess.run(
-                        ["kubectl", "apply", "-f", "-"],
+                        ["kubectl", *kubectl_flags(), "apply", "-f", "-"],
                         input=yaml.dump(fault_manifest),
                         text=True,
                         capture_output=True,
@@ -248,7 +269,7 @@ class LiveTrialExecutor:
                     f_kind = fault_manifest["kind"]
                     f_name = fault_manifest["metadata"]["name"]
                     chk = subprocess.run(
-                        ["kubectl", "get", f_kind, f_name, "-n", self.namespace],
+                        ["kubectl", *kubectl_flags(), "get", f_kind, f_name, "-n", self.namespace],
                         capture_output=True, text=True,
                     )
                     if chk.returncode != 0:
@@ -289,7 +310,7 @@ class LiveTrialExecutor:
                     # Wait for k6 Job completion (up to 30s)
                     for _ in range(30):
                         job_chk = subprocess.run(
-                            ["kubectl", "get", "job", job_name, "-n", self.platform_ns, "-o", "jsonpath={.status.succeeded}"],
+                            ["kubectl", *kubectl_flags(), "get", "job", job_name, "-n", self.platform_ns, "-o", "jsonpath={.status.succeeded}"],
                             capture_output=True, text=True
                         )
                         if job_chk.stdout.strip() == "1":
@@ -311,7 +332,7 @@ class LiveTrialExecutor:
                 # Check if Job has finished early on non-final step
                 if not is_final_step:
                     job_chk = subprocess.run(
-                        ["kubectl", "get", "job", job_name, "-n", self.platform_ns, "-o", "jsonpath={.status.succeeded}"],
+                        ["kubectl", *kubectl_flags(), "get", "job", job_name, "-n", self.platform_ns, "-o", "jsonpath={.status.succeeded}"],
                         capture_output=True, text=True
                     )
                     if job_chk.stdout.strip() == "1":
@@ -325,23 +346,23 @@ class LiveTrialExecutor:
             # 5. Clean teardown
             if fault_manifest:
                 subprocess.run(
-                    ["kubectl", "delete", "-f", "-", "--ignore-not-found=true"],
+                    ["kubectl", *kubectl_flags(), "delete", "-f", "-", "--ignore-not-found=true"],
                     input=yaml.dump(fault_manifest), text=True,
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
             if job_name:
                 subprocess.run(
-                    ["kubectl", "delete", "job", job_name, "-n", self.platform_ns, "--ignore-not-found=true"],
+                    ["kubectl", *kubectl_flags(), "delete", "job", job_name, "-n", self.platform_ns, "--ignore-not-found=true"],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
             if cmap_name:
                 subprocess.run(
-                    ["kubectl", "delete", "configmap", cmap_name, "-n", self.platform_ns, "--ignore-not-found=true"],
+                    ["kubectl", *kubectl_flags(), "delete", "configmap", cmap_name, "-n", self.platform_ns, "--ignore-not-found=true"],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
             if spec.policy == "hpa_tuned":
                 subprocess.run(
-                    ["kubectl", "delete", "-f", HPA_MANIFEST, "--ignore-not-found=true"],
+                    ["kubectl", *kubectl_flags(), "delete", "-f", HPA_MANIFEST, "--ignore-not-found=true"],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
             try:

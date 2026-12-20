@@ -25,11 +25,28 @@ from typing import Sequence
 
 import psycopg2
 
+from experiment.cluster_guard import (
+    ClusterContextRefusal,
+    assert_disposable_cluster_context,
+    kubectl_flags,
+)
 from experiment.runner.pair import MatchedPair, build_matrix
 
 logger = logging.getLogger("aiops.experiment.controller")
 
-DEFAULT_DSN = "host=localhost port=5432 user=aiops dbname=aiops"
+# No built-in DSN default (P0-3): resolve from the shared fail-closed config
+# (TIMESCALE_DSN / POSTGRES_* env) at use time; missing config fails loudly.
+DEFAULT_DSN = None
+
+
+def _resolve_dsn(dsn: str | None) -> str:
+    if dsn:
+        return dsn
+    from aiops.core import config as _common
+
+    return _common.TIMESCALE_DSN
+
+
 BASE_REPLICAS = 2
 SOCK_NS = "sock-shop"
 PLATFORM_NS = "aiops"
@@ -55,8 +72,8 @@ EST_PAIR_MINUTES = (
 )
 
 
-def get_db_connection(dsn: str = DEFAULT_DSN):
-    return psycopg2.connect(dsn)
+def get_db_connection(dsn: str | None = DEFAULT_DSN):
+    return psycopg2.connect(_resolve_dsn(dsn))
 
 
 def check_db_integrity(conn) -> tuple[bool, str, dict]:
@@ -113,7 +130,7 @@ def check_cluster_health() -> tuple[bool, str]:
     """Verify cluster baseline: front-end at 2/2, no lingering jobs, HPAs, or faults."""
     # 1. Front-end deployment replicas
     res = subprocess.run(
-        ["kubectl", "get", "deployment", "front-end", "-n", SOCK_NS, "-o", "jsonpath={.status.readyReplicas}"],
+        ["kubectl", *kubectl_flags(), "get", "deployment", "front-end", "-n", SOCK_NS, "-o", "jsonpath={.status.readyReplicas}"],
         capture_output=True, text=True
     )
     if res.returncode != 0:
@@ -123,7 +140,7 @@ def check_cluster_health() -> tuple[bool, str]:
         return False, f"front-end readyReplicas={ready}, expected {BASE_REPLICAS}"
 
     # 2. Lingering loadgen Jobs
-    res = subprocess.run(["kubectl", "get", "jobs", "-n", PLATFORM_NS], capture_output=True, text=True)
+    res = subprocess.run(["kubectl", *kubectl_flags(), "get", "jobs", "-n", PLATFORM_NS], capture_output=True, text=True)
     if res.returncode == 0 and res.stdout.strip():
         if "No resources" not in res.stderr and res.stdout.strip() != "":
             lines = [l for l in res.stdout.strip().split("\n") if not l.startswith("NAME")]
@@ -131,7 +148,7 @@ def check_cluster_health() -> tuple[bool, str]:
                 return False, f"Lingering Jobs found in {PLATFORM_NS}: {lines}"
 
     # 3. Lingering HPAs
-    res = subprocess.run(["kubectl", "get", "hpa", "-A"], capture_output=True, text=True)
+    res = subprocess.run(["kubectl", *kubectl_flags(), "get", "hpa", "-A"], capture_output=True, text=True)
     if res.returncode == 0 and res.stdout.strip():
         lines = [l for l in res.stdout.strip().split("\n") if not l.startswith("NAMESPACE")]
         if lines:
@@ -139,7 +156,7 @@ def check_cluster_health() -> tuple[bool, str]:
 
     # 4. Lingering Chaos Mesh
     for kind in ("stresschaos", "podchaos", "networkchaos", "httpchaos"):
-        res = subprocess.run(["kubectl", "get", kind, "-n", SOCK_NS], capture_output=True, text=True)
+        res = subprocess.run(["kubectl", *kubectl_flags(), "get", kind, "-n", SOCK_NS], capture_output=True, text=True)
         if res.returncode == 0 and res.stdout.strip():
             lines = [l for l in res.stdout.strip().split("\n") if not l.startswith("NAME")]
             if lines:
@@ -229,8 +246,12 @@ def run_qa003_audit() -> tuple[bool, str]:
     return True, res.stdout.strip()
 
 
-def run_single_pair(pair: MatchedPair, dsn: str = DEFAULT_DSN) -> tuple[bool, str, str]:
+def run_single_pair(pair: MatchedPair, dsn: str | None = DEFAULT_DSN) -> tuple[bool, str, str]:
     """Execute exactly one pair using the official runner wrapped in caffeinate."""
+    # Cluster-context hard guard (P0-1): never spawn a mutating runner
+    # against an ambient non-disposable context.
+    assert_disposable_cluster_context()
+    dsn = _resolve_dsn(dsn)
     log_file = f"live_batch_{pair.pair_id}.log"
     cmd = [
         "/usr/bin/caffeinate", "-dimsu",
@@ -283,7 +304,7 @@ def run_controller_loop(
     max_pairs: int | None = None,
     deadline_hours: float = DEADLINE_HOURS,
     reserve_hours: float = RESERVE_HOURS,
-    dsn: str = DEFAULT_DSN,
+    dsn: str | None = DEFAULT_DSN,
     dry_run: bool = False,
 ) -> int:
     """Run sequential execution loop with preflight, postflight, and stop conditions."""
@@ -454,7 +475,17 @@ def main():
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
+    def _guard_cluster_or_exit() -> None:
+        # P0-1: any path that reads/mutates Kubernetes state requires a
+        # disposable verification context. (--status is DB-only and exempt.)
+        try:
+            assert_disposable_cluster_context()
+        except ClusterContextRefusal as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            sys.exit(1)
+
     if args.cleanup_orphans:
+        _guard_cluster_or_exit()
         res = subprocess.run(["ps", "-ef"], capture_output=True, text=True)
         if "experiment.runner" in res.stdout:
             print("ERROR: A runner process appears to be active! Refusing to report orphans while runner is running.")
@@ -482,6 +513,7 @@ def main():
             print(f"\nNext Canonical Missing Cell: {nxt.pair_id} ({nxt.regime} × {nxt.fault_class}, rep {nxt.rep_index}, seed {nxt.seed})")
         sys.exit(0)
 
+    _guard_cluster_or_exit()
     code = run_controller_loop(
         max_pairs=args.max_pairs,
         deadline_hours=args.deadline_hours,

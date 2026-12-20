@@ -23,6 +23,14 @@ import uuid
 # restart` uses, so the marker is visible on the Deployment's pod template.
 RESTART_ANNOTATION = "kubectl.kubernetes.io/restartedAt"
 
+# Hard server-side replica cap (P0-5): §9 Decision 4 bounds max=10 is the
+# denial-of-wallet ceiling, "enforced server-side, never trusted from any
+# input". propose() rejects above-cap requests; both adapters refuse too
+# (defense in depth, mirroring aiops.scaling's server_clamp boundary). The
+# autoscaler's min=2 bound does not apply here: remediation is a human-gated
+# explicit action and scale-to-zero is a legitimate operator choice.
+MAX_REPLICAS = 10
+
 
 class RealK8s:
     """Live adapter — official `kubernetes` client (already a base dependency:
@@ -66,6 +74,11 @@ class RealK8s:
 
     def scale(self, service: str, replicas: int) -> None:
         """Set spec.replicas on the Deployment's scale subresource."""
+        if int(replicas) > MAX_REPLICAS:
+            raise ValueError(
+                f"refusing to scale {service!r} to {replicas} replicas: "
+                f"exceeds the server-side cap {MAX_REPLICAS} (§9 Decision 4)"
+            )
         self._api().patch_namespaced_deployment_scale(
             service, self.namespace, {"spec": {"replicas": int(replicas)}},
             _request_timeout=self.request_timeout_s)
@@ -107,6 +120,11 @@ class FakeK8s:
         return dict(self._state(service))
 
     def scale(self, service: str, replicas: int) -> None:
+        if int(replicas) > MAX_REPLICAS:   # same boundary as RealK8s (parity)
+            raise ValueError(
+                f"refusing to scale {service!r} to {replicas} replicas: "
+                f"exceeds the server-side cap {MAX_REPLICAS} (§9 Decision 4)"
+            )
         self.calls.append(("scale", service, int(replicas)))
         if "scale" in self.fail:
             raise RuntimeError("fake k8s: scale failed")

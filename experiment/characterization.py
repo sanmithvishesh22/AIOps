@@ -31,6 +31,20 @@ import statistics
 import re
 from datetime import datetime, timezone
 
+try:
+    from experiment.cluster_guard import (
+        ClusterContextRefusal,
+        assert_disposable_cluster_context,
+        kubectl_flags,
+    )
+except ImportError:  # invoked as `python3 experiment/characterization.py`
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from experiment.cluster_guard import (
+        ClusterContextRefusal,
+        assert_disposable_cluster_context,
+        kubectl_flags,
+    )
+
 # ── Provenance ──────────────────────────────────────────────────────────────
 def _git_commit():
     try:
@@ -229,7 +243,7 @@ def measure_capacity(slo_p95_ms: float = 300.0, rps_steps: list[int] | None = No
     # Get current replica count
     try:
         rep_out = subprocess.check_output(
-            ["kubectl", "-n", "sock-shop", "get", "deploy", "front-end",
+            ["kubectl", *kubectl_flags(), "-n", "sock-shop", "get", "deploy", "front-end",
              "-o", "jsonpath={.spec.replicas}"], text=True
         ).strip()
         replicas = int(rep_out)
@@ -306,6 +320,9 @@ def measure_pod_ready(n_scaleups: int = 5, namespace: str = "sock-shop",
                       deployment: str = "front-end") -> dict:
     """Measure schedule→Ready latency for N scale-up events.
     Scales front-end from current to current+1, measures Ready time, scales back."""
+    # P0-1: this measurement MUTATES the deployment (scale up/down) — refuse
+    # unless the ambient context is a disposable verification cluster.
+    assert_disposable_cluster_context()
     print(f"\n{'='*60}")
     print(f"D3-000.6 — Pod-ready time measurement")
     print(f"  deployment={namespace}/{deployment}, n_scaleups={n_scaleups}")
@@ -313,7 +330,7 @@ def measure_pod_ready(n_scaleups: int = 5, namespace: str = "sock-shop",
 
     # Get current replicas
     rep_out = subprocess.check_output(
-        ["kubectl", "-n", namespace, "get", "deploy", deployment,
+        ["kubectl", *kubectl_flags(), "-n", namespace, "get", "deploy", deployment,
          "-o", "jsonpath={.spec.replicas}"], text=True
     ).strip()
     base_replicas = int(rep_out)
@@ -328,7 +345,7 @@ def measure_pod_ready(n_scaleups: int = 5, namespace: str = "sock-shop",
 
         t_start = time.time()
         subprocess.check_call(
-            ["kubectl", "-n", namespace, "scale", "deploy", deployment,
+            ["kubectl", *kubectl_flags(), "-n", namespace, "scale", "deploy", deployment,
              f"--replicas={target}"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
@@ -338,7 +355,7 @@ def measure_pod_ready(n_scaleups: int = 5, namespace: str = "sock-shop",
         for _ in range(60):
             time.sleep(2)
             out = subprocess.check_output(
-                ["kubectl", "-n", namespace, "get", "deploy", deployment,
+                ["kubectl", *kubectl_flags(), "-n", namespace, "get", "deploy", deployment,
                  "-o", "jsonpath={.status.readyReplicas}"], text=True
             ).strip()
             try:
@@ -362,7 +379,7 @@ def measure_pod_ready(n_scaleups: int = 5, namespace: str = "sock-shop",
         # Scale back down
         time.sleep(3)
         subprocess.check_call(
-            ["kubectl", "-n", namespace, "scale", "deploy", deployment,
+            ["kubectl", *kubectl_flags(), "-n", namespace, "scale", "deploy", deployment,
              f"--replicas={base_replicas}"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
@@ -476,6 +493,14 @@ def main():
     if not (args.measure_p95 or args.measure_capacity or args.measure_pod_ready or args.all):
         parser.print_help()
         return
+
+    # P0-1: live measurements read/mutate via kubectl — require a disposable
+    # verification context before touching any cluster (--dry-run exempt).
+    try:
+        assert_disposable_cluster_context()
+    except ClusterContextRefusal as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)
 
     results = {"provenance": _provenance(), "measurements": {}}
 

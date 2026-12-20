@@ -130,8 +130,12 @@ def _selftest():
     sql_one, p_one = _recent_sql("detect", "anomaly_score", "orders", 1000.0)
     assert "service = %s" in sql_one and p_one == ("detect", "anomaly_score", "orders", 1000.0)
     assert sql_all.count("%s") == len(p_all) and sql_one.count("%s") == len(p_one)
-    import sys, types
+    import os, sys, types
     saved = sys.modules.get("psycopg2")
+    # Fake-driver sections below still resolve config.TIMESCALE_DSN (fail-closed
+    # env resolution); install a fake DSN for their duration and restore after.
+    _saved_dsn_env = os.environ.get("TIMESCALE_DSN")
+    os.environ["TIMESCALE_DSN"] = "postgresql://fake:fake@localhost/fake"
 
     # init(): mock psycopg2 and verify the guarded table/index DDL and hypertable
     # call. Repeated calls re-issue the same guarded statements; this proves the
@@ -200,6 +204,10 @@ def _selftest():
         sys.modules.pop("psycopg2", None)
         if saved is not None:
             sys.modules["psycopg2"] = saved
+        if _saved_dsn_env is None:
+            os.environ.pop("TIMESCALE_DSN", None)
+        else:
+            os.environ["TIMESCALE_DSN"] = _saved_dsn_env
     assert any("INSERT INTO inference" in s for s in seen), "write() must issue the INSERT"
     assert got[0]["module"] == "detect" and got[0]["ts"] == 1000.0, "recent() maps columns"
     assert got[0]["meta"] == {"model": "iforest"}, "recent() returns meta as-is"
